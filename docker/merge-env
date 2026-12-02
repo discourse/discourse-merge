@@ -703,8 +703,9 @@ class Run:
                 self.show_recover(state)
             return
         plan = self.project / "plan.json"
-        if plan.is_file() and (not self.repeatable() or self.data.get("preview") ==
-                               {"attempt": self.data["attempt"], "plan": file_hash(plan)}):
+        preview = self.data.get("preview", {})
+        if plan.is_file() and (not self.repeatable() or
+                               (preview.get("attempt") == self.data["attempt"] and preview.get("plan") == file_hash(plan))):
             planned = json.loads(plan.read_text())
             inputs = planned.get("inputs_sha256", {})
             if "mappings.xlsx" in inputs and file_hash(workbook) != inputs["mappings.xlsx"]:
@@ -1625,12 +1626,13 @@ def main():
         elif args.command == "continue":
             run.advance(args.plan_sha256, args.approve_access_changes, args.prepare_hosted_uploads)
         elif args.command.startswith("import-"):
+            if args.command == "import-workbook" and run.repeatable() and run.apply_state():
+                run.review()
+                raise ValueError("Finish and reset (or recover) the current attempt before importing a returned workbook; "
+                                 "you may edit mappings.xlsx in place before reset")
             with args.file.open("rb") as workbook:
                 run.merge_cli(args.command, stdin=workbook)
-            if run.repeatable() and run.apply_state():
-                run.review()
-            else:
-                run.show_after_workbook()
+            run.show_after_workbook()
         elif args.command == "prepare-uploads":
             run.prepare_uploads()
             run.show_command("Generate the merge plan", "continue")

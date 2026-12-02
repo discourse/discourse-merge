@@ -191,10 +191,11 @@ Hand the backup and adjacent routing directory to the old-domain operator throug
 
 ## 7. Try another workbook from the same backups
 
-For a new `copy` or `preserve_remote` run, edit the same `project/mappings.xlsx` (or upload a corrected copy with `import-workbook`). Once the current attempt has a complete verified export, run:
+For a new `copy` or `preserve_remote` run, edit the same `project/mappings.xlsx` in place. Once the current attempt has a complete verified export, run:
 
 ```bash
 docker/merge-env reset RUN_ID --yes
+# If editing a separate copy, import it now with import-workbook RUN_ID /path/to/returned.xlsx.
 docker/merge-env continue RUN_ID
 # Review the fresh preview, then run the whole approval command it printed.
 ```

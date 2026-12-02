@@ -736,6 +736,11 @@ class HostEnvironmentTest(unittest.TestCase):
     def test_repeat_reset_requires_completed_verified_export(self):
         run, destination, _, name, approval = self.repeatable_run()
         self.record_apply(run, "verified", approval[1])
+        returned = self.tmp / "updated.xlsx"
+        returned.write_bytes(b"returned workbook")
+        with self.assertRaisesRegex(ValueError, "before importing a returned workbook"):
+            self.host_command(run, "import-workbook", str(returned))
+        self.assertEqual((run.project / "mappings.xlsx").read_bytes(), b"operator workbook edits")
         # The native backup and its receipt exist, but publication did not finish.
         with patch.object(env.os, "link", side_effect=OSError("cannot publish")):
             with self.assertRaisesRegex(OSError, "cannot publish"):
