@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+image=${1:?Usage: review-fixture IMAGE [PINNED_CORE_CHECKOUT]}
+plugin=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+mount=/var/www/discourse/plugins/discourse-merge
+checkout=()
+if [[ $# == 2 ]]; then
+  core=$(cd -- "$2" && pwd)
+  revision=$(git -C "$core" rev-parse HEAD)
+  checkout=(--mount "type=bind,src=$core,dst=/fixture-core,readonly" --env "FIXTURE_CORE_REVISION=$revision")
+fi
+exec docker run --pull=never --rm --network none --label discourse-merge.review-fixture=true "${checkout[@]}" \
+  --mount "type=bind,src=$plugin,dst=$mount,readonly" \
+  --entrypoint bash "$image" "$mount/spec/fixtures/run.sh"

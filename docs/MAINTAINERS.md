@@ -1,0 +1,67 @@
+# Maintaining Discourse Merge
+
+The design borrows the separation between operator commands, data preparation
+and destination writes from migrations-tooling. It does not import through its
+SQLite IntermediateDB or depend on its four gems. Keep one plugin until code
+has independent consumers or a separate deployment lifecycle.
+
+| Change | Start here |
+| --- | --- |
+| Command registration and Ruby flags | `disco/register.rb`, `disco/command.rb`, `lib/discourse_merge/cli.rb` |
+| Operator sequencing and filesystem/container ownership | `docker/merge-env`, `spec/docker/` |
+| Workbook and CSV | `workbook.rb`, `template_exporter.rb`, `mapping_actions.rb` |
+| Read-only site evidence and reviewed plan | `inventory.rb`, `content_inventory.rb`, `planner.rb`, `audience.rb`, `content_policy.rb` |
+| Mutation, protection, and verification | `runner.rb`, `merger.rb`, `verifier.rb` |
+| Upload metadata, transfer and review | `media.rb`, `prepared_uploads.rb`, `native_upload_store.rb`, `media_review.rb` |
+| Redirects, reports, and restore handoff | `redirect_review.rb`, `redirect_transfer.rb`, `customer_report.rb`, `docker/resolve.py` |
+
+Ruby owns merge decisions and its evidence. Python owns host lifecycle; its
+`continue` command calls the same primitives as the individual host commands.
+A review boundary is not a missing automation step: workbook decisions, S3
+writes, access expansions and exact plan bytes retain distinct approvals. A
+verified handoff can be retried; apply cannot be retried after mutation starts
+without recovery. Keep automatic cleanup and production cutover out of apply.
+
+The next candidate for code reduction is the workbook/CSV-to-planner boundary.
+First establish matching decisions across both formats with regression fixtures;
+then remove duplicated interpretation, not validation. Judge changes by
+observable outputs and operator steps as well as runtime lines. Do not infer
+runtime or memory improvements from file layout.
+
+## Verification
+
+Run host workflow tests with `python3 spec/docker/merge_env_test.py` from this
+plugin directory. With this plugin installed in the Discourse test checkout:
+
+```sh
+RAILS_ENV=test LOAD_PLUGINS=1 BUNDLE_WITH=generic_import \
+  bin/rspec plugins/discourse-merge/spec/merger plugins/discourse-merge/spec/requests
+```
+
+The synthetic rehearsal is separate. See `bin/review-fixture` and
+`spec/fixtures/`; it must not use production backups, mounted Docker sockets,
+or an existing database volume.
+
+### December 2, 2026 baseline
+
+Core `ef5f42fd15699651f7328057952f21ce6d2b7dc1`: 238 Ruby merger/request
+examples and 25 host workflow tests passed. Starting from the workspace with
+its development caches populated, the isolated fixture ran as follows:
+
+```sh
+./discourse-merge/bin/review-fixture discourse-merge-plugin-dev-dev:latest ./discourse
+```
+
+The fixture used a generated 17-sheet workbook for planning and apply. An
+injected topic-copy failure occurred after a new account had committed. The
+runner blocked an immediate retry; the fixture restored PostgreSQL, Redis,
+uploads and project files. The original plan was rejected after logical
+restore changed the database identity. A fresh reviewed plan applied and
+passed 75 checks, including on a separate verify invocation. The fixture also
+checked avatar responses, reports, and native SQL-only backup/restore with
+loopback-hosted media and a checksummed redirect handoff.
+
+The fixture uses logical recovery, not the host's physical Docker snapshot
+swap. Host `continue` and the physical snapshot workflow are covered by tests
+with mocked Docker calls. This is not evidence of live S3 writes, a native
+full backup with uploads, or arbitrary cross-version compatibility.
