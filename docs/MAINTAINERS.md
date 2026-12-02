@@ -65,3 +65,18 @@ The fixture uses logical recovery, not the host's physical Docker snapshot
 swap. Host `continue` and the physical snapshot workflow are covered by tests
 with mocked Docker calls. This is not evidence of live S3 writes, a native
 full backup with uploads, or arbitrary cross-version compatibility.
+
+### GitHub CI
+
+The `CI` workflow runs on pull requests and pushes to `main`. It checks host
+workflow behavior and Ruby lint, then runs the Rails merger and redirect request
+specs on the pinned Discourse revision. The core pin is also used by the
+manual `Synthetic merge rehearsal` workflow; update both together and validate
+the fixture before advancing them. The manual run uses generated data and does
+not require site backups, S3 credentials, or a production environment. It tests
+logical recovery, not the physical Docker snapshot swap.
+
+Workflows request read-only repository contents and do not persist checkout
+credentials. Verify green checks before making them required. Nightly runs
+against moving core and scheduled-failure issue reporting are intentionally
+not enabled yet.

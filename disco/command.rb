@@ -12,7 +12,7 @@ module DiscourseMergePlugin
 
     def call
       status = BulkImport::DiscourseMerge::CLI.run(@arguments)
-      exit(status) unless status.zero?
+      exit(status) if status.nonzero?
     end
   end
 end
