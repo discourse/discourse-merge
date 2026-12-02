@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: Host workflow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check fixture shell syntax
+        run: |
+          for script in bin/review-fixture spec/fixtures/*.sh .github/scripts/*.sh; do
+            bash -n "$script"
+          done
+      - name: Run host workflow tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 spec/docker/merge_env_test.py
+
+  discourse:
+    name: Discourse specs and lint
+    runs-on: ubuntu-latest
+    container: discourse/discourse_test:release@sha256:f6d3b5aa1aad24858a23e2f09ca8daa453538b8842c334de3604fe87c8ce7891
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      RAILS_ENV: test
+      PGUSER: discourse
+      LOAD_PLUGINS: '1'
+      BUNDLE_WITH: generic_import
+      BUNDLE_FROZEN: 'true'
+      BUNDLE_PATH: vendor/bundle
+      LEFTHOOK: '0'
+    steps:
+      - name: Set working directory owner
+        run: chown root:root .
+      - name: Checkout pinned Discourse
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: discourse/discourse
+          ref: ef5f42fd15699651f7328057952f21ce6d2b7dc1
+          persist-credentials: false
+      - name: Checkout merger plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugins/discourse-merge
+          persist-credentials: false
+      - name: Install locked dependencies
+        run: |
+          ln -s /var/www/discourse/vendor/bundle vendor/bundle
+          bin/bundle install --jobs 4
+          pnpm install --frozen-lockfile
+      - name: Lint plugin Ruby
+        run: |
+          bin/bundle exec rubocop --force-exclusion plugins/discourse-merge
+          bin/bundle exec stree check plugins/discourse-merge/Gemfile 'plugins/discourse-merge/**/*.rb'
+      - name: Start databases
+        run: |
+          redis-server /etc/redis/redis.conf --daemonize yes --logfile ''
+          chown -R postgres /var/run/postgresql
+          sudo -E -u postgres script/start_test_db.rb
+          sudo -u postgres createuser --superuser discourse
+          bin/rake db:create
+          script/silence_successful_output bin/rake db:migrate
+      - name: Smoke-test the registered merge CLI
+        run: script/disco merge --help
+      - name: Run merger and redirect specs
+        run: bin/rspec plugins/discourse-merge/spec/merger plugins/discourse-merge/spec/requests

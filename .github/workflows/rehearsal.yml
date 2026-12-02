@@ -1,0 +1,43 @@
+name: Synthetic merge rehearsal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CORE_REVISION: ef5f42fd15699651f7328057952f21ce6d2b7dc1
+      REHEARSAL_IMAGE: discourse-merge-rehearsal:local
+    steps:
+      - name: Check out the merge plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          persist-credentials: false
+
+      - name: Check out pinned Discourse core
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: discourse/discourse
+          ref: ${{ env.CORE_REVISION }}
+          path: core
+          persist-credentials: false
+
+      - name: Build the pinned rehearsal image
+        run: docker build --tag "$REHEARSAL_IMAGE" --file plugin/.github/scripts/rehearsal.Dockerfile plugin/.github/scripts
+
+      - name: Prepare offline rehearsal dependencies
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI=true \
+            --mount "type=bind,src=$PWD/core,dst=/src" \
+            --mount "type=bind,src=$PWD/plugin,dst=/src/plugins/discourse-merge,readonly" \
+            --workdir /src --entrypoint bash "$REHEARSAL_IMAGE" \
+            plugins/discourse-merge/.github/scripts/prepare-rehearsal.sh
+
+      - name: Run the network-isolated synthetic rehearsal
+        run: plugin/bin/review-fixture "$REHEARSAL_IMAGE" core
