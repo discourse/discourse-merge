@@ -582,6 +582,220 @@ class HostEnvironmentTest(unittest.TestCase):
         (run.runtime / role).mkdir()
         run.save()
 
+    def host_command(self, run, command, *options):
+        argv = [str(ENTRY), "--root", str(self.root), command, run.name, *options]
+        with patch.object(env.sys, "argv", argv), patch.dict(os.environ, {"DOCKER_HOST": "unix:///docker.sock"}):
+            os.environ.pop("DOCKER_CONTEXT", None)
+            umask = os.umask(0o077)
+            try:
+                env.main()
+            finally:
+                os.umask(umask)
+
+    def repeat_state(self, run):
+        return json.loads((run.path / "state.json").read_text())
+
+    def repeatable_run(self):
+        self.args.mode = "preserve_remote"
+        self.args.source_media = None
+        run = self.ready_run()
+        self.runtime(run, "destination")
+        destination = run.runtime / "destination"
+        backups = destination / "backups/default"
+        backups.mkdir(parents=True)
+        markers = {"postgres": b"prepared databases", "redis": b"prepared queue", "uploads/original": b"prepared media"}
+        for name, contents in markers.items():
+            path = destination / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(contents)
+        (run.project / "mappings.xlsx").write_bytes(b"initial workbook")
+        run.data["storage"] = {"destination": env.directory_id(destination)}
+        run.save()
+        native = backups / "fixture-v20261202000000.sql.gz"
+        plan = json.dumps({"upload_policy": {"mode": "preserve_remote", "destination_has_local_uploads": False}})
+        running = True
+
+        def inspect(*args):
+            if args[:8] == ("docker", "exec", "-u", "discourse", "destination", "psql", "-XAt", "-d"):
+                self.assertTrue(running)
+                self.assertEqual((destination / "postgres").read_bytes(), markers["postgres"])
+                return json.dumps({"title": args[8], "topics": 1})
+            return self.output(*args)
+
+        def simulate(*args, **kwargs):
+            nonlocal running
+            if args[0] == "cp":
+                return subprocess.run(args, check=True, **kwargs)
+            self.commands.append(args)
+            if args in (("docker", "stop", "destination"), ("docker", "start", "destination")):
+                running = args[1] == "start"
+                if running:
+                    self.assertTrue(destination.is_dir())
+                return
+            self.assertTrue(running)
+            if args == ("docker", "exec", "-u", "discourse", "destination", "touch", env.PROJECT + "/workflow.lock"):
+                (run.project / "workflow.lock").touch()
+            elif args[:3] == ("docker", "exec", "destination") and args[3] in ("sv", "sh"):
+                pass  # Service controls and readiness probe.
+            elif args[:7] == ("docker", "exec", "-u", "discourse", "destination", "sh", "-ec"):
+                pass  # Mounted directories' permissions probe.
+            elif args[:8] == ("docker", "exec", "-i", "-u", "discourse", "-w", "/var/www/discourse", "destination"):
+                if args[10:13] == ("script/disco", "merge", "plan") and args[9] == "DISCOURSE_MERGE_HOST_WORKFLOW=1":
+                    (run.project / "plan.json").write_text(plan)
+                    (run.project / "preview.md").write_text("reviewed preview")
+                elif args[-3] == "backup" and args[-1] == "--sql-only":
+                    native.write_bytes(gzip.compress(b"verified rehearsal"))
+                    kwargs["stdout"].write(f"Output file is in: /shared/backups/default/{native.name}\n")
+                else:
+                    raise AssertionError(args)
+            else:
+                raise AssertionError(args)
+
+        self.patch("call", side_effect=simulate)
+        self.patch("output", side_effect=inspect)
+        self.host_command(run, "resume")
+        (run.project / "mappings.xlsx").write_bytes(b"operator workbook edits")
+        self.host_command(run, "plan")
+        digest = env.file_hash(run.project / "plan.json")
+        approval = ["--plan-sha256", digest, "--attempt", run.data["attempt"]]
+        self.host_command(run, "snapshot", *approval)
+        for name in markers:
+            (destination / name).write_bytes(b"mutated storage")
+        self.commands.clear()
+        return run, destination, markers, native.name, approval
+
+    def record_apply(self, run, status, digest):
+        evidence = run.project / "runs/fixture"
+        evidence.mkdir(parents=True)
+        (evidence / "plan.json").write_bytes((run.project / "plan.json").read_bytes())
+        (run.project / "active-run.json").write_text(json.dumps(dict(
+            status=status, run_dir=env.PROJECT + "/runs/fixture", plan_sha256=digest)))
+        if status == "verified":
+            (evidence / "verification.json").write_text(json.dumps(dict(
+                status="passed", evidence_sha256={"plan.json": digest})))
+        return evidence
+
+    def test_repeat_reset_resumes_after_first_rename_and_rejects_old_attempt_approval(self):
+        run, destination, markers, name, approval = self.repeatable_run()
+        evidence = self.record_apply(run, "verified", approval[1])
+        self.host_command(run, "export")
+        original = self.repeat_state(run)
+        export = run.path / "exports" / name
+        exported = export.read_bytes()
+        self.assertEqual(gzip.decompress(exported), b"verified rehearsal")
+        archive = run.path / "attempts" / approval[-1]
+        rename = Path.rename
+
+        def interrupt_staged_install(path, target):
+            if path == archive / "new-destination" and target == destination:
+                raise InterruptedError("stopped after first rename")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", interrupt_staged_install):
+            with self.assertRaisesRegex(InterruptedError, "stopped after first rename"):
+                self.host_command(run, "reset", "--yes")
+        self.assertFalse(destination.exists())
+        pending = self.repeat_state(run)
+        self.assertEqual(pending["attempt"], approval[-1])
+        self.assertEqual(pending["reset"]["source_storage"], env.directory_id(archive / "destination"))
+        self.assertEqual(pending["reset"]["staged_storage"], env.directory_id(archive / "new-destination"))
+        self.commands.clear()
+        for command, options in (("plan", []), ("apply", approval)):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "Complete the interrupted reset"):
+                self.host_command(run, command, *options)
+        self.assertEqual(self.commands, [])
+
+        self.host_command(run, "reset", "--yes")
+        restored = self.repeat_state(run)
+        self.assertNotEqual(restored["attempt"], approval[-1])
+        self.assertEqual(restored["storage"]["destination"], pending["reset"]["staged_storage"])
+        self.assertEqual(restored["containers"], original["containers"])
+        for key in ("reset", "preview", "reviewed_snapshot", "export"):
+            self.assertNotIn(key, restored)
+        for path, contents in markers.items():
+            self.assertEqual((destination / path).read_bytes(), contents)
+            self.assertEqual((archive / "destination" / path).read_bytes(), b"mutated storage")
+        self.assertFalse((run.project / "active-run.json").exists())
+        self.assertEqual((archive / "project/plan.json").read_bytes(), (evidence / "plan.json").read_bytes())
+        self.assertEqual((archive / "project/preview.md").read_text(), "reviewed preview")
+        self.assertTrue((archive / "project/active-run.json").is_file())
+        self.assertEqual((run.project / "mappings.xlsx").read_bytes(), b"operator workbook edits")
+        self.assertEqual(export.read_bytes(), exported)
+        self.assertEqual(json.loads((archive / "export.json").read_text()), original["export"])
+        self.assertEqual([args for args in self.commands if args[1] != "exec"], [
+            ("docker", "stop", "destination"), ("docker", "start", "destination")])
+
+        self.host_command(run, "plan")
+        self.assertEqual(env.file_hash(run.project / "plan.json"), approval[1])
+        self.host_command(run, "snapshot", *approval[:-1], restored["attempt"])
+        self.commands.clear()
+        with self.assertRaisesRegex(ValueError, "Approval is for a different attempt"):
+            self.host_command(run, "apply", *approval)
+        self.assertEqual(self.commands, [])
+
+    def test_repeat_reset_requires_completed_verified_export(self):
+        run, destination, _, name, approval = self.repeatable_run()
+        self.record_apply(run, "verified", approval[1])
+        returned = self.tmp / "updated.xlsx"
+        returned.write_bytes(b"returned workbook")
+        with self.assertRaisesRegex(ValueError, "before importing a returned workbook"):
+            self.host_command(run, "import-workbook", str(returned))
+        self.assertEqual((run.project / "mappings.xlsx").read_bytes(), b"operator workbook edits")
+        # The native backup and its receipt exist, but publication did not finish.
+        with patch.object(env.os, "link", side_effect=OSError("cannot publish")):
+            with self.assertRaisesRegex(OSError, "cannot publish"):
+                self.host_command(run, "export")
+        before = self.repeat_state(run)
+        self.assertEqual(before["export"]["name"], name)
+        self.assertFalse(before["export"].get("complete"))
+        self.commands.clear()
+        with self.assertRaisesRegex(ValueError, "Finish the verified export before resetting"):
+            self.host_command(run, "reset", "--yes")
+        self.assertEqual(self.repeat_state(run), before)
+        self.assertTrue((destination / "backups/default" / name).is_file())
+        self.assertFalse((run.path / "attempts").exists())
+        self.assertEqual(self.commands, [])
+        self.host_command(run, "export")
+        self.assertTrue(self.repeat_state(run)["export"]["complete"])
+        self.assertEqual(self.commands, [])  # Reuses the completed native backup.
+
+    def test_repeat_recover_failed_apply_resumes_after_readiness_failure(self):
+        run, destination, markers, _, approval = self.repeatable_run()
+        self.record_apply(run, "failed", approval[1])
+        archive = run.path / "attempts" / approval[-1]
+        with self.assertRaisesRegex(ValueError, "Recover the failed apply"):
+            self.host_command(run, "reset", "--yes")
+        with self.assertRaisesRegex(ValueError, "failed apply's reviewed plan SHA-256"):
+            self.host_command(run, "recover", "--plan-sha256", "0" * 64, "--attempt", approval[-1], "--yes")
+        call = env.call
+
+        def fail_readiness(*args, **kwargs):
+            if args[:5] == ("docker", "exec", "destination", "sh", "-ec") and "pg_isready" in args[-1]:
+                raise subprocess.CalledProcessError(1, args)
+            return call(*args, **kwargs)
+
+        with patch.object(env, "call", side_effect=fail_readiness), self.assertRaises(subprocess.CalledProcessError):
+            self.host_command(run, "recover", *approval, "--yes")
+        pending = self.repeat_state(run)
+        self.assertEqual(pending["reset"]["recover_plan"], approval[1])
+        self.assertEqual(pending["attempt"], approval[-1])
+        self.assertFalse((run.project / "active-run.json").exists())
+        with self.assertRaisesRegex(ValueError, "Complete the interrupted reset"):
+            self.host_command(run, "reset", "--yes")
+
+        self.host_command(run, "recover", *approval, "--yes")
+        restored = self.repeat_state(run)
+        self.assertNotIn("reset", restored)
+        self.assertNotEqual(restored["attempt"], approval[-1])
+        self.assertEqual(env.directory_id(destination), pending["reset"]["staged_storage"])
+        for path, contents in markers.items():
+            self.assertEqual((destination / path).read_bytes(), contents)
+            self.assertEqual((archive / "destination" / path).read_bytes(), b"mutated storage")
+        state = json.loads((archive / "project/active-run.json").read_text())
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["plan_sha256"], approval[1])
+        self.assertEqual((run.project / "mappings.xlsx").read_bytes(), b"operator workbook edits")
+
     def test_allocation_and_collisions(self):
         a = self.start()
         b = self.start()

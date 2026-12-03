@@ -30,6 +30,8 @@ MERGE_PLUGIN = "discourse-merge"
 CLI = ("script/disco", "merge")
 UPLOAD_TARGET = f"plugins/{MERGE_PLUGIN}/docker/upload-target.rb"
 ROLES = ("source", "destination")
+ATTEMPT_ARTIFACTS = ("plan.json", "preview.md", "preflight.json", "active-run.json",
+                     "customer-report.md", "account-outcomes.csv")
 TEMPLATES = ["postgres", "redis", "web", "web.ratelimited"]
 
 
@@ -46,10 +48,28 @@ def output(*args):
     return call(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_json(path, value):
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(value, indent=2) + "\n")
+    with temp.open("w") as out:
+        out.write(json.dumps(value, indent=2) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
     temp.replace(path)
+    sync_directory(path.parent)
+
+
+def directory_id(path):
+    require(path.is_dir() and path.resolve() == path, f"Expected an owned storage path: {path}")
+    st = path.stat()
+    return [st.st_dev, st.st_ino]
 
 
 def containers():
@@ -626,6 +646,8 @@ class Run:
     def setup(self):
         require(not self.data.get("retiring"), "Cleanup started. Continue cleanup.")
         if "workbook" in self.data["done"]:
+            if self.repeatable() and "prepared-baseline" not in self.data["done"]:
+                self.stage("prepared-baseline", self.capture_prepared, self.storage_container())
             self.review()
             return
         self.verify_runtime()
@@ -661,6 +683,8 @@ class Run:
         self.stage("prepare-source", self.prepare, src, dst)
         self.stage("confirm-sites", self.confirm, ids)
         self.stage("workbook", self.workbook, dst)
+        if self.repeatable():
+            self.stage("prepared-baseline", self.capture_prepared, self.storage_container())
         self.review()
 
     def review(self):
@@ -670,15 +694,18 @@ class Run:
         if state:
             if state["status"] == "verified":
                 record = self.data.get("export", {})
-                if record.get("plan") == state["plan_sha256"]:
+                if record.get("plan") == state["plan_sha256"] and (not self.repeatable() or record.get("complete")):
                     print(f"Export recorded: {self.path / 'exports' / record['name']}\nSHA-256: {record['sha256']}")
+                    self.show_after_export()
                 else:
                     self.show_command("Finish the verified handoff", "continue")
             else:
                 self.show_recover(state)
             return
         plan = self.project / "plan.json"
-        if plan.is_file():
+        preview = self.data.get("preview", {})
+        if plan.is_file() and (not self.repeatable() or
+                               (preview.get("attempt") == self.data["attempt"] and preview.get("plan") == file_hash(plan))):
             planned = json.loads(plan.read_text())
             inputs = planned.get("inputs_sha256", {})
             if "mappings.xlsx" in inputs and file_hash(workbook) != inputs["mappings.xlsx"]:
@@ -736,7 +763,7 @@ class Run:
             return
         if not snapshot_taken:
             print(f"Review {self.project / 'preview.md'}")
-        options = [["--plan-sha256", digest]]
+        options = [["--plan-sha256", digest], *self.attempt_flags()]
         if plan.get("group_access", {}).get("expansions"):
             options.append(["--approve-access-changes"])
         self.show_command("After reviewing the plan, finish the rehearsal", "continue", *options)
@@ -744,7 +771,12 @@ class Run:
     def show_recover(self, state):
         print(f"Inspect run evidence in {self.project / 'runs' / Path(state['run_dir']).name}")
         self.show_command("Restore the reviewed baseline", "recover",
-                          ["--plan-sha256", state["plan_sha256"]], ["--yes"])
+                          ["--plan-sha256", state["plan_sha256"]], *self.attempt_flags(), ["--yes"])
+
+    def show_after_export(self):
+        if self.repeatable():
+            self.show_command("To try another workbook, reset destination storage", "reset", ["--yes"])
+        self.show_command("After securing the handoff, preview cleanup", "cleanup")
 
     def show_command(self, label, action, *argument_lines):
         lines = [[str(Path(sys.argv[0]).resolve())], ["--root", str(self.path.parent)],
@@ -850,12 +882,8 @@ class Run:
 
     def workbook(self, dst):
         # Existing init handles partial configuration and published mapping templates.
+        self.allow_worker_status(dst)
         call("docker", "exec", dst, "sh", "-ec", """
-for svc in /etc/service/unicorn /etc/service/pitchfork /etc/service/sidekiq; do
-  test -d "$svc" || continue
-  sv -w 60 stop "$svc"
-  (cd "$svc/supervise"; chgrp discourse . status ok; chmod g+x .; chmod g+r status; chmod g+w ok)
-done
 chown discourse:discourse /shared/merge-project
 test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backups
 """)
@@ -882,18 +910,47 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
         if not (self.project / "mappings.xlsx").exists():
             call(*cli, "export-workbook", "--directory", PROJECT)
 
-    def baseline(self, digest, recover=False):
-        require(re.fullmatch("[0-9a-f]{64}", digest), "Supply the reviewed plan SHA-256")
+    def allow_worker_status(self, dst):
+        self.storage_call("docker", "exec", dst, "sh", "-ec", """
+for svc in /etc/service/unicorn /etc/service/pitchfork /etc/service/sidekiq; do
+  test -d "$svc" || continue
+  sv -w 60 stop "$svc"
+  (cd "$svc/supervise"; chgrp discourse . status ok; chmod g+x .; chmod g+r status; chmod g+w ok)
+done
+""")
+
+    def storage_call(self, *args, **kwargs):
+        if self.repeatable() and hasattr(self, "lock_fd"):
+            kwargs["pass_fds"] = (self.lock_fd,)
+        return call(*args, **kwargs)
+
+    def storage_container(self):
         self.verify_runtime()
-        require("workbook" in self.data["done"] and not self.data.get("retiring"), "Select an active review run")
+        require("workbook" in self.data["done"] and not self.data.get("retiring") and not self.data.get("cleaned"),
+                "Select an active review run")
         rows = containers()
         row = next((r for r in rows if r[1] == self.name), None)
         require(row is not None, "Destination container is missing")
         cid = self.check_role("destination", row)
-        destination = self.runtime / "destination"
-        sources = {"destination": destination, "project": self.project}
-        for directory in sources.values():
+        for directory in (self.runtime / "destination", self.project):
             safe_tree(directory, [r for r in rows if r[0] != cid])
+        return cid
+
+    def baseline(self, digest, recover=False):
+        require(re.fullmatch("[0-9a-f]{64}", digest), "Supply the reviewed plan SHA-256")
+        if self.repeatable():
+            if recover:
+                self.reset(digest)
+            else:
+                self.check_preview(digest)
+                require(not self.apply_state(), "Snapshot must precede apply")
+                self.review_plan(digest, approve_access_changes=True)
+                self.data["reviewed_snapshot"] = self.data["preview"]
+                self.save()
+                print(f"Reviewed checkpoint: {self.path / 'prepared-baseline'}", flush=True)
+            return
+        cid = self.storage_container()
+        sources = {"destination": self.runtime / "destination", "project": self.project}
         snapshot = self.path / ("snapshot-" + digest)
         if recover:
             require(snapshot.is_dir(), "Reviewed snapshot is missing")
@@ -918,9 +975,9 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
                 self.copy_baseline(snapshot, sources, cid, digest)
         print(f"Reviewed snapshot: {snapshot}", flush=True)
 
-    def copy_baseline(self, snapshot, sources, cid, digest):
+    def copy_baseline(self, snapshot, sources, cid, digest=None):
         try:
-            call("docker", "exec", cid, "sh", "-ec",
+            self.storage_call("docker", "exec", cid, "sh", "-ec",
                  'for name in unicorn pitchfork sidekiq; do d=/etc/service/$name; test -d "$d" || continue; '
                  'case "$(sv status "$d")" in down:*) ;; *) exit 1 ;; esac; done; '
                  'test "$(redis-cli --raw SAVE)" = OK; sv -w 120 stop /etc/service/postgres /etc/service/redis')
@@ -928,12 +985,13 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
                 stage = Path(temp) / "snapshot"
                 stage.mkdir()
                 for key, directory in sources.items():
-                    call("cp", "-a", "--reflink=auto", directory, stage / key)
-                require(hashlib.sha256((stage / "project/plan.json").read_bytes()).hexdigest() == digest,
-                        "Copied plan checksum differs")
+                    self.storage_call("cp", "-a", "--reflink=auto", directory, stage / key)
+                if digest is not None:
+                    require(file_hash(stage / "project/plan.json") == digest, "Copied plan checksum differs")
                 stage.rename(snapshot)
+                sync_directory(snapshot.parent)
         finally:
-            call("docker", "exec", cid, "sv", "up", "/etc/service/postgres", "/etc/service/redis")
+            self.storage_call("docker", "exec", cid, "sv", "up", "/etc/service/postgres", "/etc/service/redis")
             self.ready(cid)
 
     @staticmethod
@@ -970,8 +1028,142 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
         self.save()
         print(f"Recovered reviewed baseline. Previous storage and logs: {work}")
 
+    def repeatable(self):
+        return "attempt" in self.data
+
+    def attempt_flags(self):
+        return [["--attempt", self.data["attempt"]]] if self.repeatable() else []
+
+    def check_attempt(self, attempt):
+        if self.repeatable():
+            require(attempt == self.data["attempt"], "Approval is for a different attempt; generate and review a fresh preview")
+        else:
+            require(attempt is None, "This run does not use attempt IDs")
+
+    def prepared_storage(self):
+        checkpoint = self.path / "prepared-baseline" / "destination"
+        require("prepared-baseline" in self.data["done"], "Complete setup with resume before continuing")
+        require(directory_id(checkpoint) == self.data["prepared_storage"], "Prepared destination checkpoint was replaced")
+        return checkpoint
+
+    def capture_prepared(self, cid):
+        destination = self.runtime / "destination"
+        require(directory_id(destination) == self.data["storage"]["destination"], "Destination storage was replaced")
+        require(not self.apply_state(), "Cannot checkpoint a destination after apply")
+        snapshot = self.path / "prepared-baseline"
+        # An interrupted cold copy may have left the services down in a running container.
+        self.storage_call("docker", "exec", cid, "sv", "up", "/etc/service/postgres", "/etc/service/redis")
+        self.ready(cid)
+        lock = self.project / "workflow.lock"
+        self.storage_call("docker", "exec", "-u", "discourse", cid, "touch", PROJECT + "/workflow.lock")
+        with lock.open("r+b") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not snapshot.exists():
+                self.copy_baseline(snapshot, {"destination": destination}, cid)
+            self.data["prepared_storage"] = directory_id(snapshot / "destination")
+            self.data["prepared_sites"] = {db: self.identify(cid, db) for db in ("discourse", "incoming_forum")}
+
+    def reset(self, digest=None):
+        require(self.repeatable(), "Repeat runs require a new setup in copy or preserve_remote mode")
+        checkpoint = self.prepared_storage()
+        cid = self.storage_container()
+        with (self.project / "workflow.lock").open("r+b") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.reset_storage(checkpoint, cid, digest)
+
+    def reset_storage(self, checkpoint, cid, digest):
+        attempt = self.data["attempt"]
+        require(re.fullmatch("[0-9a-f]{16}", attempt), "Invalid stored attempt ID")
+        archive = self.path / "attempts" / attempt
+        destination = self.runtime / "destination"
+        journal = self.data.get("reset")
+        if journal:
+            require(journal["recover_plan"] == digest, "Resume the same reset or recovery command")
+        else:
+            state = self.apply_state()
+            require(state, "There is no apply to reset")
+            require(directory_id(destination) == self.data["storage"]["destination"], "Destination storage was replaced")
+            if digest is None:
+                require(state["status"] == "verified", "Recover the failed apply before retrying")
+                record = self.data.get("export", {})
+                require(record.get("complete") and record["run"] == Path(state["run_dir"]).name and
+                        record["plan"] == state["plan_sha256"], "Finish the verified export before resetting")
+                # Verify the published backup and its handoff before displacing the verified database.
+                self.export()
+            else:
+                require(state["status"] != "verified" and state["plan_sha256"] == digest,
+                        "Recovery requires the failed apply's reviewed plan SHA-256")
+            require(not os.path.lexists(archive), f"Attempt archive already exists: {archive}")
+            journal = {"source_storage": self.data["storage"]["destination"], "recover_plan": digest}
+            self.data["reset"] = journal
+            self.save()
+        require(archive.resolve() == archive, "Unexpected attempt archive path")
+        archive.mkdir(parents=True, exist_ok=True)
+        staged = archive / "new-destination"
+        previous = archive / "destination"
+        if "staged_storage" not in journal:
+            if os.path.lexists(staged):
+                safe_tree(staged, containers())
+                shutil.rmtree(staged)
+            self.storage_call("cp", "-a", "--reflink=auto", checkpoint, staged)
+            journal["staged_storage"] = directory_id(staged)
+            self.save()
+
+        # Stop the same container before changing either bind path. Both directory
+        # moves are atomic individually; the old and staged inode IDs make the gap resumable.
+        self.storage_call("docker", "stop", cid, stdout=subprocess.DEVNULL)
+        if not os.path.lexists(previous):
+            require(directory_id(destination) == journal["source_storage"], "Destination storage was replaced")
+            require(directory_id(staged) == journal["staged_storage"], "Staged checkpoint was replaced")
+            destination.rename(previous)
+            sync_directory(archive)
+            sync_directory(self.runtime)
+        require(directory_id(previous) == journal["source_storage"], "Displaced destination was replaced")
+        if os.path.lexists(staged):
+            require(not os.path.lexists(destination), "Unexpected storage at the destination mount")
+            require(directory_id(staged) == journal["staged_storage"], "Staged checkpoint was replaced")
+            staged.rename(destination)
+            sync_directory(archive)
+            sync_directory(self.runtime)
+        require(directory_id(destination) == journal["staged_storage"], "Installed checkpoint was replaced")
+
+        evidence = archive / "project"
+        require(evidence.resolve() == evidence, "Unexpected attempt evidence path")
+        evidence.mkdir(exist_ok=True)
+        for name in ATTEMPT_ARTIFACTS:
+            path = self.project / name
+            if os.path.lexists(path):
+                require(not os.path.lexists(evidence / name), f"Attempt evidence already exists: {name}")
+                path.rename(evidence / name)
+        sync_directory(evidence)
+        sync_directory(self.project)
+        if self.data.get("export"):
+            write_json(archive / "export.json", self.data["export"])
+
+        # Do not release the reset gate if ownership, boot, or readiness checks fail.
+        self.storage_call("docker", "start", cid, stdout=subprocess.DEVNULL)
+        self.ready(cid)
+        self.allow_worker_status(cid)
+        self.storage_call("docker", "exec", "-u", "discourse", cid, "sh", "-ec",
+                          'test -w /shared/merge-project && test -w /shared/tmp/backups && '
+                          'test -r /shared/uploads && test -x /shared/uploads')
+        require(all(self.identify(cid, db) == site for db, site in self.data["prepared_sites"].items()),
+                "Reset database identities differ from the prepared sites")
+        self.data["storage"]["destination"] = journal["staged_storage"]
+        self.data["attempt"] = secrets.token_hex(8)
+        for key in ("reset", "preview", "reviewed_snapshot", "export"):
+            self.data.pop(key, None)
+        self.save()
+        print(f"Restored prepared baseline. Previous storage and attempt evidence: {archive}", flush=True)
+
+    def check_preview(self, digest):
+        if self.repeatable():
+            self.prepared_storage()
+            require(self.data.get("preview") == {"attempt": self.data["attempt"], "plan": digest},
+                    "Generate and review a fresh preview for this attempt")
+
     def merge_cli(self, action, *options, **kwargs):
-        call(*self.destination_cli(), "env", "DISCOURSE_MERGE_HOST_WORKFLOW=1", *CLI,
+        self.storage_call(*self.destination_cli(), "env", "DISCOURSE_MERGE_HOST_WORKFLOW=1", *CLI,
              action, "--directory", PROJECT, *options, **kwargs)
 
     def review_plan(self, digest, approve_access_changes):
@@ -984,10 +1176,13 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
                 "Review the access changes in preview.md and supply --approve-access-changes")
 
     def has_snapshot(self, digest):
+        if self.repeatable():
+            return self.data.get("reviewed_snapshot") == {"attempt": self.data["attempt"], "plan": digest}
         snapshot = self.path / ("snapshot-" + digest) / "project/plan.json"
         return snapshot.is_file() and file_hash(snapshot) == digest
 
     def prepare_uploads(self):
+        require(self.data["mode"] == "preuploaded", "Hosted upload preparation requires preuploaded mode")
         try:
             self.merge_cli("prepare-uploads", "--settings", SETTINGS)
         except subprocess.CalledProcessError:
@@ -996,6 +1191,12 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
             raise
 
     def plan(self):
+        if self.repeatable():
+            self.prepared_storage()
+            require(not self.apply_state(), "Reset the completed merge or recover the failed apply before planning")
+            self.data.pop("preview", None)
+            self.data.pop("reviewed_snapshot", None)
+            self.save()
         try:
             self.merge_cli("plan")
         except subprocess.CalledProcessError:
@@ -1003,9 +1204,14 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
             if plan.is_file():
                 self.show_pending_redirects(json.loads(plan.read_text()))
             raise
-        return file_hash(self.project / "plan.json")
+        digest = file_hash(self.project / "plan.json")
+        if self.repeatable():
+            self.data["preview"] = {"attempt": self.data["attempt"], "plan": digest}
+            self.save()
+        return digest
 
     def apply(self, digest, approve_access_changes, *, snapshot_if_missing=False):
+        self.check_preview(digest)
         self.review_plan(digest, approve_access_changes)
         if not self.has_snapshot(digest):
             require(snapshot_if_missing, "Take the reviewed snapshot before apply")
@@ -1053,11 +1259,15 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
         verified_export_inputs(self.project)
         self.report()
         self.export()
-        self.show_command("After securing the handoff, preview cleanup", "cleanup")
+        self.show_after_export()
 
     def destination_cli(self):
         self.verify_runtime()
         require(not self.data.get("retiring") and not self.data.get("cleaned"), "Run is retired")
+        if self.repeatable():
+            self.prepared_storage()
+            require(directory_id(self.runtime / "destination") == self.data["storage"]["destination"],
+                    "Destination storage was replaced")
         rows = [row for row in containers() if row[1] == self.name]
         require(len(rows) == 1, "Destination container is missing")
         return ["docker", "exec", "-i", "-u", "discourse", "-w", "/var/www/discourse",
@@ -1080,10 +1290,13 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
             before = {path.name for path in backups.iterdir()}
             cmd = cli + ["env", "RAILS_ENV=production", "DISCOURSE_BACKUP_LOCATION=local",
                          "bundle", "exec", "ruby", "script/discourse", "backup"]
+            if self.repeatable():
+                # Unique even when a native backup finished before its receipt was saved.
+                cmd.append(f"{self.name}-{self.data['attempt']}-{secrets.token_hex(4)}")
             with tempfile.NamedTemporaryFile(mode="w+", dir=self.path, prefix="backup-", suffix=".log",
                                              delete=False) as log:
                 print(f"Creating {'SQL-only' if sql else 'full'} Discourse backup. Log: {log.name}", flush=True)
-                call(*cmd, *(["--sql-only"] if sql else []), stdout=log, stderr=subprocess.STDOUT)
+                self.storage_call(*cmd, *(["--sql-only"] if sql else []), stdout=log, stderr=subprocess.STDOUT)
                 log.seek(0)
                 names = [line.removeprefix("Output file is in: ").strip() for line in log
                          if line.startswith("Output file is in: ")]
@@ -1121,6 +1334,10 @@ test -d /shared/tmp/backups || install -d -m 0700 -o discourse /shared/tmp/backu
         if source.exists():
             require(file_hash(source) == record["sha256"], "Source backup changed")
             source.unlink()
+        if self.repeatable() and not record.get("complete"):
+            sync_directory(exports)
+            record["complete"] = True
+            self.save()
         print(f"Verified handoff backup: {target}\nSHA-256: {record['sha256']}", flush=True)
 
     def show_retained(self):
@@ -1264,6 +1481,8 @@ def new_run(args, root):
                          guided_setup=True, settings_path=str(settings.resolve()) if settings else None,
                          pms=not args.exclude_pms, tags=not args.exclude_tags, done=[],
                          urls=dict(source=args.source_url.removesuffix("/"), destination=f"http://{args.review_host}:{port}")))
+    if args.mode in ("copy", "preserve_remote"):
+        run.data["attempt"] = secrets.token_hex(8)
     run.runtime.mkdir()
     for role in archives:
         media[role] = str(run.runtime / f"{role}-input/uploads")
@@ -1302,7 +1521,8 @@ def main():
     subs.add_parser("resume").add_argument("run")
     advance = subs.add_parser("continue", help="Generate a preview, or finish an explicitly approved rehearsal")
     advance.add_argument("run")
-    advance.add_argument("--plan-sha256", help="Approve this exact plan and take a snapshot before apply")
+    advance.add_argument("--plan-sha256", help="Approve this exact plan before apply")
+    advance.add_argument("--attempt", help="Attempt ID printed with the reviewed plan")
     advance.add_argument("--approve-access-changes", action="store_true")
     advance.add_argument("--prepare-hosted-uploads", action="store_true",
                          help="Authorize writes to the staged S3 target before generating a preview")
@@ -1325,10 +1545,14 @@ def main():
         baseline = subs.add_parser(action, help=help_text[action])
         baseline.add_argument("run")
         baseline.add_argument("--plan-sha256", required=True)
+        baseline.add_argument("--attempt", help="Attempt ID printed with the reviewed plan")
         if action == "apply":
             baseline.add_argument("--approve-access-changes", action="store_true")
         if action == "recover":
             baseline.add_argument("--yes", action="store_true", required=True, help="Restore the reviewed snapshot")
+    reset = subs.add_parser("reset", help="Return an exported rehearsal to its prepared baseline")
+    reset.add_argument("run")
+    reset.add_argument("--yes", action="store_true", required=True, help="Restore the prepared destination checkpoint")
     cleanup = subs.add_parser("cleanup", help="Preview owned resources, then confirm with --yes")
     cleanup.add_argument("run")
     cleanup.add_argument("--yes", action="store_true")
@@ -1350,7 +1574,7 @@ def main():
     if args.command == "list":
         for file in sorted(root.glob("merge-*/state.json")):
             state = json.loads(file.read_text())
-            status = "cleaned" if state.get("cleaned") else "retiring" if state.get("retiring") else state.get("active") or (state["done"] or ["allocated"])[-1]
+            status = "cleaned" if state.get("cleaned") else "retiring" if state.get("retiring") else "reset pending" if state.get("reset") else state.get("active") or (state["done"] or ["allocated"])[-1]
             print(file.parent.name, status)
         return
     endpoint = os.environ.get("DOCKER_HOST")
@@ -1376,18 +1600,36 @@ def main():
             run.show_command("To resume if setup is interrupted", "resume")
         if run.data.get("recovery_work"):
             require(args.command == "recover", "Complete the interrupted recovery first")
+        if run.data.get("reset"):
+            recovery = run.data["reset"]["recover_plan"]
+            resume_command = "recover" if recovery else "reset"
+            if args.command != resume_command:
+                flags = [["--plan-sha256", recovery], *run.attempt_flags()] if recovery else []
+                run.show_command("Resume the interrupted reset", resume_command, *flags, ["--yes"])
+                raise ValueError("Complete the interrupted reset first")
+        if getattr(args, "plan_sha256", None):
+            run.check_attempt(args.attempt)
+        elif getattr(args, "attempt", None):
+            raise ValueError("--attempt requires --plan-sha256")
         if args.command in ("snapshot", "recover"):
             run.baseline(args.plan_sha256, recover=args.command == "recover")
             if args.command == "snapshot":
                 run.show_plan_review(args.plan_sha256, snapshot_taken=True)
             else:
                 run.show_command("After correcting the issue, generate a new plan", "continue")
+        elif args.command == "reset":
+            run.reset()
+            run.show_after_workbook("Generate a fresh preview for the next attempt")
         elif args.command == "export":
             run.export()
-            run.show_command("After securing the handoff, preview cleanup", "cleanup")
+            run.show_after_export()
         elif args.command == "continue":
             run.advance(args.plan_sha256, args.approve_access_changes, args.prepare_hosted_uploads)
         elif args.command.startswith("import-"):
+            if args.command == "import-workbook" and run.repeatable() and run.apply_state():
+                run.review()
+                raise ValueError("Finish and reset (or recover) the current attempt before importing a returned workbook; "
+                                 "you may edit mappings.xlsx in place before reset")
             with args.file.open("rb") as workbook:
                 run.merge_cli(args.command, stdin=workbook)
             run.show_after_workbook()

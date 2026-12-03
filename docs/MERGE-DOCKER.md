@@ -143,7 +143,9 @@ redirect_landings:
 
 Rerun **plan** and review the new digest after each change. Leave unselected landings, unrecognized plugin routes, filters and feeds for the old-host operator to disposition.
 
-Keep the prepared source frozen. The approved **continue** command takes the snapshot before apply; operators stepping through manually can use **snapshot --plan-sha256 REVIEWED_HASH**. The host temporarily stops PostgreSQL and Redis, copies the destination database, Redis, local storage and project, checks the snapshot and restarts the database services. Web and workers stay stopped.
+Keep the prepared source frozen. For a new `copy` or `preserve_remote` run, **setup** takes one cold checkpoint after source and workbook preparation. The host temporarily stops PostgreSQL and Redis while copying the destination's `/shared` storage. This includes both the destination database and the prepared incoming database used by the merger. The operator project and exports are not part of the checkpoint. The approved **continue** command binds the reviewed plan to that checkpoint and the current attempt. If stepping through manually, run `snapshot RUN_ID --attempt ATTEMPT_ID --plan-sha256 REVIEWED_HASH` before `apply` with the same arguments. Use the exact attempt ID printed with the preview even if the plan hash happens to be the same as a previous attempt.
+
+Existing runs created before repeat-run support, and `preuploaded` runs, keep the plan-specific cold snapshot workflow; for those runs omit `--attempt`. Web and workers stay stopped in both cases.
 
 For custom environments, run `merge_cli plan`, review the preview, and take a cold recovery snapshot of the same four components before applying.
 
@@ -151,7 +153,7 @@ For custom environments, run `merge_cli plan`, review the preview, and take a co
 
 Run the **continue** command printed after planning, or **apply** if stepping through manually after a snapshot. If the preview shows access expansions, explicitly approve those changes before using the printed approval flag. Apply checks the frozen plan and source again before changing the restored destination. Wait for **Apply verified** and the verification check count.
 
-If apply fails after mutation begins, keep the run evidence. Inspect the failure, then use the printed **recover** command for the reviewed snapshot. Recovery keeps the failed storage and logs at the reported path and restores the pre-apply project. If interrupted, repeat that recovery command. After a correction, return to step 4.
+If apply fails after mutation begins, keep the run evidence. Inspect the failure, then use the printed **recover** command for the reviewed snapshot. Recovery keeps the failed storage and logs at the reported path. For repeatable runs it restores the prepared checkpoint, preserves the workbook, and gives the next attempt a new ID. The legacy recovery restores the pre-apply project too. If interrupted, repeat the same recovery command. After a correction, return to step 4 and review a fresh preview.
 
 For custom environments, use the apply command printed by planning. Restore all four baseline components after a failed mutation.
 
@@ -187,7 +189,24 @@ docker/merge-env redirect-handoff \
 
 Hand the backup and adjacent routing directory to the old-domain operator through a private channel. Configure the old host’s CNAME, TLS and path-preserving rule for reviewed ordinary links. Give the exported resolver or equivalent service rules priority for short post links, name-only tag links, user and group case variants, last-post links and exact exceptions. Test each route family against the restored backup with a staging origin override. At cutover, use the final verified run's files and the reviewed production destination origin. Keep control of the old domain, TLS and retained media origins. See [old-domain deployment guidance](REDIRECTS.md) and follow the sample smoke tests in the exported routing directory’s `README.md`.
 
-## 7. Retire a Docker run
+## 7. Try another workbook from the same backups
+
+For a new `copy` or `preserve_remote` run, edit the same `project/mappings.xlsx` in place. Once the current attempt has a complete verified export, run:
+
+```bash
+docker/merge-env reset RUN_ID --yes
+# If editing a separate copy, import it now with import-workbook RUN_ID /path/to/returned.xlsx.
+docker/merge-env continue RUN_ID
+# Review the fresh preview, then run the whole approval command it printed.
+```
+
+Replace `RUN_ID` with your own ID and include `--root PATH` before the subcommand if you used a custom root. If apply verified but the handoff failed, rerun `continue RUN_ID` or `export RUN_ID` first; these do not reapply. If apply failed after mutation, use the printed `recover` command instead of `reset`.
+
+Reset stops and starts the **same** destination container. It restores PostgreSQL, Redis and local media together from the cold checkpoint; it does not rebuild the image, restore either input backup, or start/stop the original source container. Previous outputs remain under `exports/`, verified/failed run evidence under `project/runs/`, and displaced destination storage, preview, reports and export receipt under `attempts/ATTEMPT_ID/`. Allow disk space for retained storage. The workbook stays under `project/` and the next apply needs a new preview and explicit approval. A reset interrupted after either directory move resumes with the same `reset RUN_ID --yes`; planning, apply and other mutating host commands are blocked until it completes. Do not run raw engine commands or start containers manually while a host reset is in progress.
+
+Repeat-run reset is not supported for `preuploaded` mode: local reset does not roll back S3. Use a new run for different backup inputs; transferring mapping decisions to fresh backups is not part of repeat-run reset.
+
+## 8. Retire a Docker run
 
 After securing the handoff, run the **cleanup** command printed by export. To retire an unfinished rehearsal, use `docker/merge-env cleanup RUN_ID` from the checkout. Check the resources and paths in the preview, then copy the confirmation command. Successful cleanup prints **Cleaned**, the run ID and the retained paths. Keep exports and recovery snapshots outside `runtime/`. The workbook, project, reports and run logs survive cleanup.
 

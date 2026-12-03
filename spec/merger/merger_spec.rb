@@ -67,19 +67,45 @@ RSpec.describe BulkImport::DiscourseMerge::Merger do
     allow(source).to receive(:exec).with("SELECT id, name FROM groups WHERE automatic").and_return(
       [{ "id" => "9999", "name" => group.name }],
     )
-    allow(source).to receive(:exec_params).with(
-      "SELECT username FROM users WHERE id=$1",
-      [-1],
-    ).and_return([{ "username" => User.find(-1).username }])
-    allow(source).to receive(:exec_params).with(
-      "SELECT username FROM users WHERE id=$1",
-      [-2],
-    ).and_return([{ "username" => canonical_bot.username }])
-    merger = build_merger(source_raw_connection: source)
+    allow(source).to receive(:exec).with(
+      "SELECT id,username FROM users WHERE id IN (-1,-2) ORDER BY id",
+    ).and_return(
+      [
+        { "id" => "-2", "username" => canonical_bot.username },
+        { "id" => "-1", "username" => User.find(-1).username },
+      ],
+    )
+    merger =
+      build_merger(
+        source_raw_connection: source,
+        raw_connection: ActiveRecord::Base.connection.raw_connection,
+      )
 
     merger.load_imported_ids
 
     expect(merger.group_id_from_imported_id(9999)).to eq(group.id)
+    expect(merger.user_id_from_imported_id(-1)).to eq(-1)
+    expect(merger.user_id_from_imported_id(-2)).to eq(-2)
+  end
+
+  it "guards importer initialization against a canonical account mismatch" do
+    source = instance_double(PG::Connection)
+    allow(source).to receive(:exec).with("SELECT id, name FROM groups WHERE automatic").and_return(
+      [],
+    )
+    allow(source).to receive(:exec).with(
+      "SELECT id,username FROM users WHERE id IN (-1,-2) ORDER BY id",
+    ).and_return([{ "id" => "-1", "username" => "#{User.find(-1).username}_renamed" }])
+    merger =
+      build_merger(
+        source_raw_connection: source,
+        raw_connection: ActiveRecord::Base.connection.raw_connection,
+      )
+
+    expect { merger.load_imported_ids }.to raise_error(
+      BulkImport::DiscourseMerge::Error,
+      "Canonical system account differs: -1",
+    )
   end
 
   describe "#fix_polls" do

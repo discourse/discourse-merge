@@ -2,6 +2,7 @@
 
 require_relative "configuration"
 require_relative "group_mapping"
+require_relative "canonical_accounts"
 require_relative "content_inventory"
 require_relative "matched_avatars"
 require_relative "reviewed_post_uploads"
@@ -55,9 +56,7 @@ module BulkImport::DiscourseMerge
             .exec("SELECT value FROM site_settings WHERE name='login_required'")
             .first
             &.fetch("value") == "t"
-          result["system_accounts"] = connection.exec(
-            "SELECT id,username FROM users WHERE id IN (-1,-2) ORDER BY id",
-          ).to_a
+          result["system_accounts"] = CanonicalAccounts.capture(connection)
           result["database_identity"] = connection.exec(
             "SELECT current_database(), inet_server_addr()::text, inet_server_port(), (SELECT oid FROM pg_database WHERE datname=current_database()) AS database_oid",
           ).first
