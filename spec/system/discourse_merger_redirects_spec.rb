@@ -20,7 +20,10 @@ RSpec.describe "Discourse merge redirects" do
     destination = Discourse.base_url
     old_paths = %w[/t/old-title/42/3?u=alex /p/901/77?u=alex]
     exceptions = { "/p/901/77?u=alex" => "/t/42/3" }
-    page.driver.with_playwright_page do |browser|
+    driver = page.driver
+    browser_page_method =
+      driver.respond_to?(:with_browser_page) ? :with_browser_page : :with_playwright_page
+    driver.public_send(browser_page_method) do |browser|
       browser.route(
         "#{old_origin}/**/*",
         ->(route, request) do
