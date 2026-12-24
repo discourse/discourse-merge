@@ -30,7 +30,11 @@ module MemberReviewFixture
   end
 
   def source
-    SiteSetting.allow_uncategorized_topics = true
+    category_id = SiteSetting.general_category_id
+    unless category_id.positive?
+      SiteSetting.allow_uncategorized_topics = true
+      category_id = SiteSetting.uncategorized_category_id
+    end
     author = member("Before", "first@example.test")
     second = member("Second", "second@example.test")
     created = member("Unrelated", "source@example.test")
@@ -48,7 +52,7 @@ module MemberReviewFixture
     topic =
       Topic.create!(
         title: "Member review fixture",
-        category_id: SiteSetting.uncategorized_category_id,
+        category_id: category_id,
         user_id: author.id,
         last_post_user_id: author.id,
         bumped_at: Time.current,
