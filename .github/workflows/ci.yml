@@ -75,4 +75,4 @@ jobs:
       - name: Smoke-test the registered merge CLI
         run: script/disco merge --help
       - name: Run merger and redirect specs
-        run: bin/rspec plugins/discourse-merge/spec/merger plugins/discourse-merge/spec/requests
+        run: bin/rspec plugins/discourse-merge/spec/merger plugins/discourse-merge/spec/integration
