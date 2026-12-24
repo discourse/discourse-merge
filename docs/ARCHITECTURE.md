@@ -19,7 +19,7 @@ flowchart TD
   Gate -->|Ready| Review[Workbook decisions and full plan]
   Review --> Approval{Operator reviews exact plan and access changes}
   Approval -->|Revise| Review
-  Approval -->|Approved| Snapshot[Cold recovery snapshot]
+  Approval -->|Approved| Snapshot[Confirm recovery baseline for this plan]
   Snapshot --> Apply[Plugin applies and verifies]
   Apply -->|Failed after mutation| Recover[Preserve evidence and recover baseline]
   Recover --> Review
@@ -49,6 +49,6 @@ Source and destination describe **content ownership**, not upgrade order. Pick o
 
 1. Add a read-only `inspect` and versioned build profiles covering core, plugin pins and supported upgrade paths. Report unknowns explicitly. Require the intended target build before recommending a profile. Keep explicit pins as an advanced option.
 2. Add `status --json` with a versioned contract: run ID, stage, blocker code, affected role, next allowed actions, required approvals and artifact references. Never include credentials, raw posts or private account lists. Keep human output and existing commands. `resume` is not a read-only status command.
-3. Prove with native backup pairs: old → new, new → old, same build, incompatible plugin and target too old. Verify on the intended target and exercise cold recovery. Test interruption and stale-plan rejection. Only advertise profiles proven by these tests.
+3. Extend the [native backup matrix](MAINTAINERS.md#cross-revision-rehearsal-december-24-2026) beyond two schema revisions of one release. Exercise different releases, an incompatible plugin, a target that is too old and interrupted physical recovery. Only advertise profiles proven by these tests.
 
 Destination reorganization and AI orchestration are separate future work. See the [runbook](MERGE-DOCKER.md) for commands that exist today.
