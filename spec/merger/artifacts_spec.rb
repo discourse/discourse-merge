@@ -30,6 +30,17 @@ RSpec.describe BulkImport::DiscourseMerge::Artifacts do
     end
   end
 
+  it "identifies missing media without exposing the private upload root" do
+    Dir.mktmpdir do |directory|
+      expect { described_class.upload_path(directory, "original/1X/missing.png") }.to raise_error(
+        BulkImport::DiscourseMerge::Error,
+      ) do |error|
+        expect(error.message).to include("original/1X/missing.png", "backup that includes uploads")
+        expect(error.message).not_to include(directory)
+      end
+    end
+  end
+
   it "rejects traversal and destination symlinks before creating files" do
     Dir.mktmpdir do |directory|
       root = Pathname.new(directory)
