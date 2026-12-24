@@ -408,6 +408,8 @@ def unpack_archive(archive, dump, media):
 
 
 class Run:
+    guide = None
+
     def __init__(self, path, data):
         self.path, self.data = path, data
         self.runtime = path / "runtime"
@@ -747,6 +749,9 @@ class Run:
                           ["--plan-sha256", state["plan_sha256"]], ["--yes"])
 
     def show_command(self, label, action, *argument_lines):
+        if self.guide:
+            self.guide.hint(label, action)
+            return
         lines = [[str(Path(sys.argv[0]).resolve())], ["--root", str(self.path.parent)],
                  [action, self.name], *argument_lines]
         command = " \\\n  ".join(shlex.join(line) for line in lines)
@@ -1257,6 +1262,9 @@ def new_run(args, root):
                 and not os.path.lexists(launcher / "shared" / n), f"Launcher name occupied: {n}. Repeat setup.")
     require(all(row[1] not in names for row in containers()) and not image_owner(f"local_discourse/{name}:latest"),
             "Generated name occupied. Repeat setup.")
+    guide = getattr(args, "guide", None)
+    if guide:
+        guide.confirm_setup(root, args, backups)
     path = root / name
     path.mkdir()
     run = Run(path, dict(owner=secrets.token_hex(16), backups=backups, launcher=str(launcher),
@@ -1271,12 +1279,14 @@ def new_run(args, root):
     run.data["storage_id"] = [st.st_dev, st.st_ino]
     run.data["resources"] = {role: dict(name=run.name_for(role),
         mounts={k: [str(v[0]), v[1]] for k, v in run.mounts(role).items()}) for role in ROLES}
+    if guide:
+        run.data["display_name"] = guide.name
     run.save()
     run.project.mkdir()
     return run
 
 
-def main():
+def main(guide=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("/var/discourse/merge-runs"))
     subs = parser.add_subparsers(dest="command", required=True)
@@ -1361,6 +1371,7 @@ def main():
     if args.command == "setup":
         with (root / ".allocation.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            args.guide = guide
             run = new_run(args, root)
     else:
         require(re.fullmatch("merge-[a-f0-9]{16}", args.run), "Specify a run ID from list")
@@ -1371,7 +1382,15 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run.lock_fd = lock.fileno()
         run.data = json.loads((run.path / "state.json").read_text())
-        print(f"Run {run.name}", flush=True)
+        if guide:
+            run.guide = guide
+            guide.check_locked(run, args)
+        else:
+            print(f"Run {run.name}", flush=True)
+        if run.data.get("guided_preview") and (args.command in ("plan", "reset", "recover") or
+                args.command.startswith("import-") or (args.command == "continue" and not args.plan_sha256)):
+            del run.data["guided_preview"]
+            run.save()
         if args.command == "setup":
             run.show_command("To resume if setup is interrupted", "resume")
         if run.data.get("recovery_work"):
@@ -1395,7 +1414,10 @@ def main():
             run.prepare_uploads()
             run.show_command("Generate the merge plan", "continue")
         elif args.command == "plan":
-            run.show_plan_review(run.plan())
+            digest = run.plan()
+            if guide:
+                guide.record_preview(run, digest)
+            run.show_plan_review(digest)
         elif args.command == "apply":
             run.apply(args.plan_sha256, args.approve_access_changes)
             run.show_command("Generate the customer report", "report")
