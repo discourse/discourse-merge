@@ -33,8 +33,10 @@ On the rehearsal host, clone the tool once. Run all host commands from this chec
 ```bash
 git clone https://github.com/discourse/discourse-merge.git
 cd discourse-merge
-docker/merge-env setup --help
+docker/merge-env --help
 ```
+
+Check for an existing project with `docker/merge-env list`. If listed in help, use `docker/merge-env status RUN_ID` to check progress without resuming, or `docker/merge-env inspect --source "$SOURCE" --destination "$DESTINATION"` to check the host and backup hints before setup. See the [operator runbook](docs/MERGE-DOCKER.md#1-set-up-the-merge-environment) for available build options.
 
 Set `CORE_COMMIT` to the full 40-character Discourse commit. Use a reviewed, published checkout: the launcher fetches the merger commit from GitHub, **not** your working tree. Replace the paths and source URL below, keeping the original backup filenames. Add `--plugin` pins for other required plugins. Private messages and tags are included unless you pass `--exclude-pms` or `--exclude-tags`.
 
