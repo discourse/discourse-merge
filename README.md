@@ -7,7 +7,7 @@ The **source** contributes incoming members and discussions. The **destination**
 Run `docker/merge-env` from a checkout of this repository on a **dedicated rehearsal host**. The CLI builds a Discourse image with the merger plugin, restores both backups separately, and runs the merge inside the destination copy. You do **not** install the plugin on either live forum or create a running `app` site first. No AI assistant or admin UI is required.
 
 ```mermaid
-flowchart LR
+flowchart TD
     S[Source backup] --> P[Restore both on one build]
     D[Destination backup] --> P
     P --> W[Review workbook]
@@ -28,7 +28,15 @@ Use a Linux host with root access, local Docker, the [Discourse Docker launcher]
 
 ### 2. Start a rehearsal
 
-From the repository root, run `docker/merge-env setup --help` to see the available options. Set `CORE_COMMIT` to the full 40-character Discourse commit. Use a reviewed, published checkout: the launcher fetches the merger commit from GitHub, **not** your working tree. Replace the paths and source URL below, keeping the original backup filenames. Add `--plugin` pins for other required plugins. Private messages and tags are included unless you pass `--exclude-pms` or `--exclude-tags`.
+On the rehearsal host, clone the tool once. Run all host commands from this checkout, not from inside a Discourse container.
+
+```bash
+git clone https://github.com/discourse/discourse-merge.git
+cd discourse-merge
+docker/merge-env setup --help
+```
+
+Set `CORE_COMMIT` to the full 40-character Discourse commit. Use a reviewed, published checkout: the launcher fetches the merger commit from GitHub, **not** your working tree. Replace the paths and source URL below, keeping the original backup filenames. Add `--plugin` pins for other required plugins. Private messages and tags are included unless you pass `--exclude-pms` or `--exclude-tags`.
 
 ```bash
 docker/merge-env setup \
@@ -39,14 +47,14 @@ docker/merge-env setup \
   --destination /backups/destination-v20260201000000.tar.gz
 ```
 
-Confirm the site titles and topic counts before proceeding. Enter the intended destination URL for rewritten links. Keep the printed run ID. Setup stops for review; it does not apply the merge.
+Confirm the site titles and topic counts before proceeding. Enter the intended destination URL for rewritten links. Keep the printed run ID. By default, its private files live in `/var/discourse/merge-runs/RUN_ID/`. Setup stops for review; it does not apply the merge.
 
 ### 3. Review, approve and restore-test
 
 1. Review the private `mappings.xlsx` or [import a returned workbook](docs/MERGE-DOCKER.md#2-review-and-import-the-workbook). Check excluded topics, account matches, staff roles and group access.
 2. For the local example, run `docker/merge-env continue RUN_ID` with your run ID to generate `preview.md`. Review redirects, skipped content, attachments and access changes. If anything changes, generate a new preview.
 3. Only after approval, use the **complete command printed with that preview**, including the plan hash and any attempt ID. Approve additional access explicitly. The manager checks the recovery baseline, applies the plan, verifies the result and exports the handoff.
-4. Restore the exported backup on a separate compatible site. Test both communities’ content, permissions, media and old links before cutover. Keep the backup, reports and [redirect handoff](docs/REDIRECTS.md) together and private.
+4. Find the backup and redirect files in `exports/` and the customer report and account outcomes in `project/` under the run directory. Restore the exported backup on a separate compatible site. Test both communities’ content, permissions, media and old links before cutover. Keep the backup, reports and [redirect handoff](docs/REDIRECTS.md) together and private.
 
 **Interrupted?** Use `docker/merge-env list` to locate the run. `resume` can continue setup, not just show status. If apply failed after writes began, preserve the evidence and follow the [recovery instructions](docs/MERGE-DOCKER.md#5-apply-and-verify) rather than retrying. If verification succeeded but export failed, `continue` finishes the handoff without reapplying. When the CLI offers a reset after export, use it only for a new mapping attempt on the same backups.
 
