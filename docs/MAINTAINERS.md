@@ -35,7 +35,7 @@ plugin directory. With this plugin installed in the Discourse test checkout:
 
 ```sh
 RAILS_ENV=test LOAD_PLUGINS=1 BUNDLE_WITH=generic_import \
-  bin/rspec plugins/discourse-merge/spec/merger plugins/discourse-merge/spec/requests
+  bin/rspec plugins/discourse-merge/spec/merger plugins/discourse-merge/spec/integration
 ```
 
 The synthetic rehearsal is separate. See `bin/review-fixture` and
