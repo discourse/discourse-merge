@@ -67,7 +67,7 @@ Restore and migrate both backups on the same build and plugins. Make the prepare
 
 Keep PostgreSQL and Redis ready, disable email, and stop supervised Unicorn or Pitchfork and Sidekiq. The application user must see `down:` from `sv status` for each configured web and worker service under `/etc/service`. Grant traversal on the supervise directory, read access to `status` and write access to the `ok` FIFO. Keep service control with root.
 
-In the **destination Discourse checkout as the application user**, choose a writable private project path and run:
+In the **destination Discourse checkout as the application user**, install the bundle with `BUNDLE_WITH=generic_import bin/bundle install`. Choose a writable private project path and run:
 
 ```bash
 PROJECT=/absolute/path/to/private/merge-project
@@ -190,7 +190,3 @@ Hand the backup and adjacent routing directory to the old-domain operator throug
 ## 7. Retire a Docker run
 
 After securing the handoff, run the **cleanup** command printed by export. To retire an unfinished rehearsal, use `docker/merge-env cleanup RUN_ID` from the checkout. Check the resources and paths in the preview, then copy the confirmation command. Successful cleanup prints **Cleaned**, the run ID and the retained paths. Keep exports and recovery snapshots outside `runtime/`. The workbook, project, reports and run logs survive cleanup.
-
-## Host workflow tests
-
-From the plugin checkout root, run `python3 -B -m unittest discover -s spec/docker -p '*_test.py'`. The Python tests use temporary fixtures and mock Docker calls; they do not build an image or start containers.
