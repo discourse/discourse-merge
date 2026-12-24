@@ -360,6 +360,15 @@ def inspect_backup(value):
                 mtime=s.st_mtime_ns, inode=s.st_ino, dev=s.st_dev)
 
 
+def warn_missing_uploads(mode, backups):
+    if mode == "copy":
+        for role in ROLES:
+            if backups[role]["path"].endswith(".sql.gz"):
+                print(f"Warning: {role} backup is SQL-only and contains no uploads. "
+                      "If this site has local uploads, use a .tar.gz including uploads. "
+                      "For remote media, review --mode preserve_remote or preuploaded.", file=sys.stderr)
+
+
 def archive_roles(mode, backups):
     return [role for role in ROLES if mode == "preuploaded" and backups[role]["path"].endswith(".tar.gz")]
 
@@ -781,6 +790,7 @@ class Run:
 
     def confirm(self, ids):
         sites = {role: self.identify(ids[role], "discourse") for role in ROLES}
+        warn_missing_uploads(self.data["mode"], self.data["backups"])
         print(f"Both restores use pinned Discourse core {self.data['revision']}.")
         for role, site in sites.items():
             schema = self.data["backups"][role]["schema"] or "not in filename"
@@ -1222,6 +1232,7 @@ def new_run(args, root):
     settings = getattr(args, "settings", None)
     if settings:
         require(args.mode == "preuploaded" and settings.is_file(), "Supply a private uploader file for preuploaded mode")
+    warn_missing_uploads(args.mode, backups)
     archives = archive_roles(args.mode, backups)
     media = {}
     for role in ROLES:

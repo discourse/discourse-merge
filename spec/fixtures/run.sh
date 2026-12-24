@@ -84,7 +84,9 @@ done
 while IFS= read -r image; do
   "${request[@]}" "http://127.0.0.1:8391$image" > /tmp/fixture-avatar.png
   if cmp -s /tmp/fixture-avatar.png public/images/avatar.png; then echo "Unexpected blank avatar" >&2; exit 1; fi
-  identify -quiet /tmp/fixture-avatar.png
+  sudo -HEu discourse env BUNDLE_WITH=generic_import bundle exec ruby -rfastimage -e '
+    abort "Invalid avatar response" unless FastImage.size(ARGV.fetch(0)) == [50, 50]
+  ' /tmp/fixture-avatar.png
 done < /tmp/fixture-image-paths
 echo "PostgreSQL restore verified member data, readiness, and both avatar responses."
 
@@ -94,8 +96,8 @@ echo "Synthetic media review assertions passed."
 # SQL-only handoff: the dump retains URLs, and the two object prefixes supply the bytes.
 hosted=/tmp/fixture-hosted
 mkdir -p "$hosted"/{incoming,retained}
-magick -size 4x3 xc:green "$hosted/incoming/photo.png"
-magick -size 4x3 xc:blue "$hosted/retained/photo.png"
+cp public/images/avatar.png "$hosted/incoming/photo.png"
+cp public/images/default-favicon.png "$hosted/retained/photo.png"
 python3 -m http.server 8392 --bind 127.0.0.1 --directory "$hosted" >/tmp/fixture-hosted.log 2>&1 &
 object_pid=$!
 trap 'kill "$web_pid" "$object_pid" 2>/dev/null || true' EXIT

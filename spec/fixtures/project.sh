@@ -31,7 +31,7 @@ sudo -HEu discourse env BUNDLE_WITH=generic_import bundle exec ruby -rcsv -e '
   path = ARGV.fetch(0)
   rows = CSV.read(path, headers: true)
   rows.each do |row|
-    if row["source_path"] == "Uncategorized"
+    if %w[General Uncategorized].include?(row["source_path"])
       row["action"] = "reuse"
     else
       row["action"] = "exclude"

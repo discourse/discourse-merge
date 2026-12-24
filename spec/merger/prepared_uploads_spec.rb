@@ -648,7 +648,9 @@ RSpec.describe BulkImport::DiscourseMerge::PreparedUploads do
       end
 
     owner = nil
-    allow(GlobalSetting).to receive(:enable_vips_image_processing).and_return(true)
+    if GlobalSetting.respond_to?(:enable_vips_image_processing)
+      allow(GlobalSetting).to receive(:enable_vips_image_processing).and_return(true)
+    end
     allow(DiscourseVips).to receive(:version) { owner ||= Thread.current }
     allow(OptimizedImage).to receive(:resize) do |_, output, _, _, **_|
       owner ||= Thread.current
@@ -695,7 +697,7 @@ RSpec.describe BulkImport::DiscourseMerge::PreparedUploads do
     expect(store).to have_received(:create).twice
   end
 
-  it "uses Discourse's ImageMagick resize when Vips rejects an otherwise decodable JPEG" do
+  def archival_jpeg
     key = original("source", 1, "archival JPEG")
     jpeg = key.sub(/\.png\z/, ".jpeg")
     @directory.join("source", key).rename(@directory.join("source", jpeg))
@@ -710,17 +712,43 @@ RSpec.describe BulkImport::DiscourseMerge::PreparedUploads do
       "filesize" => "42",
       "url" => "/uploads/default/#{image}",
     }
-    stub_const("OptimizedImage", Class.new) unless defined?(OptimizedImage)
-    allow(OptimizedImage).to receive(:resize).and_raise(DiscourseVips::InvalidImage)
-    allow(OptimizedImage).to receive(:optimize) do |operation, input, output, dimensions, options|
-      expect(operation).to eq(:optimized_image_resize)
-      expect(File.binread(input)).to eq("archival JPEG")
-      expect(dimensions).to eq("30x20")
-      expect(options).to eq(format: "jpeg", raise_on_error: true)
-      File.binwrite(output, "JPEG thumbnail")
+    image
+  end
+
+  it "reports the original decoding error on Vips-only core" do
+    archival_jpeg
+    stub_const(Object, :OptimizedImage, vips_image) do
+      expect { prepare }.to raise_error(/1 unverified source uploads/)
+      expect(progress).to have_received(:say).with(/archival JPEG rejected/)
     end
-    prepare
-    expect(OptimizedImage).to have_received(:optimize).once
-    expect(bytes.fetch(image)).to eq("JPEG thumbnail")
+  end
+
+  let(:vips_image) do
+    Class.new do
+      def self.resize(*)
+        raise DiscourseVips::InvalidImage, "archival JPEG rejected"
+      end
+    end
+  end
+
+  it "uses Discourse's ImageMagick resize when Vips rejects an otherwise decodable JPEG" do
+    image = archival_jpeg
+    legacy_image =
+      Class.new(vips_image) do
+        def self.optimize(*)
+        end
+      end
+    stub_const(Object, :OptimizedImage, legacy_image) do
+      allow(OptimizedImage).to receive(:optimize) do |operation, input, output, dimensions, options|
+        expect(operation).to eq(:optimized_image_resize)
+        expect(File.binread(input)).to eq("archival JPEG")
+        expect(dimensions).to eq("30x20")
+        expect(options).to eq(format: "jpeg", raise_on_error: true)
+        File.binwrite(output, "JPEG thumbnail")
+      end
+      prepare
+      expect(OptimizedImage).to have_received(:optimize).once
+      expect(bytes.fetch(image)).to eq("JPEG thumbnail")
+    end
   end
 end

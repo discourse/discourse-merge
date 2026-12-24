@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "tempfile"
+require_relative "workbook"
 
 module BulkImport::DiscourseMerge
   # rubyXL retains drawing parts on read but doesn't author pictures. Add one
@@ -24,6 +25,22 @@ module BulkImport::DiscourseMerge
         ]
       return unless coder && file.file?
       Tempfile.create(%w[merge-preview .jpg]) do |preview|
+        unless GlobalSetting.respond_to?(:enable_vips_image_processing)
+          DiscourseVips.thumbnail(
+            input_path: file.to_s,
+            output_path: preview.path,
+            input_format: coder,
+            output_format: "jpeg",
+            width: 192,
+            height: 110,
+            size: :down,
+            strip_metadata: true,
+            quality: 78,
+            timeout: 10,
+            operation: :merge_media_preview,
+          )
+          return File.binread(preview.path)
+        end
         success =
           system(
             "magick",
@@ -54,7 +71,7 @@ module BulkImport::DiscourseMerge
           )
         File.binread(preview.path) if success
       end
-    rescue Errno::ENOENT
+    rescue Errno::ENOENT, DiscourseVips::Error
       nil
     end
 
@@ -80,9 +97,7 @@ module BulkImport::DiscourseMerge
       end
       return bytes if anchors.empty?
       parts = {}
-      Zip::File.open_buffer(bytes) do |zip|
-        zip.each { |entry| parts[entry.name] = entry.get_input_stream.read }
-      end
+      Workbook.each_part(bytes) { |name, data| parts[name] = data }
       sheet = Nokogiri.XML(parts.fetch("xl/worksheets/sheet1.xml"))
       sheet.root.add_child(%(<drawing xmlns:r="#{REL}" r:id="rIdPreview"/>))
       sheet_rows = sheet.xpath("//*[local-name()='row']").index_by { |node| node["r"].to_i }
@@ -99,22 +114,29 @@ module BulkImport::DiscourseMerge
       )
       parts[rel_path] = sheet_rels.to_xml
       ids = {}
+      sizes = {}
       relations =
         images.filter_map do |digest, jpeg|
           next unless jpeg
           id = ids[digest] = ids.size + 1
+          sizes[digest] = FastImage.size(StringIO.new(jpeg)) || [192, 110]
           parts["xl/media/review#{id}.jpg"] = jpeg
           %(<Relationship Id="rId#{id}" Type="#{REL}/image" Target="../media/review#{id}.jpg"/>)
         end
       parts[
         "xl/drawings/_rels/media.xml.rels"
       ] = %(<Relationships xmlns="#{PACKAGE}">#{relations.join}</Relationships>)
-      pictures = anchors.map { |row, digest| <<~XML }
+      pictures =
+        anchors.map do |row, digest|
+          width, height = sizes.fetch(digest)
+          # Spreadsheet drawing units are 9,525 EMUs per pixel at 96 dpi.
+          <<~XML
           <xdr:oneCellAnchor><xdr:from><xdr:col>8</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>#{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
-          <xdr:ext cx="1828800" cy="1047750"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="#{row}" name="Preview #{row}"/><xdr:cNvPicPr/></xdr:nvPicPr>
+          <xdr:ext cx="#{width * 9525}" cy="#{height * 9525}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="#{row}" name="Preview #{row}"/><xdr:cNvPicPr/></xdr:nvPicPr>
           <xdr:blipFill><a:blip r:embed="rId#{ids.fetch(digest)}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>
           <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>
         XML
+        end
       parts[
         "xl/drawings/media.xml"
       ] = %(<xdr:wsDr xmlns:xdr="#{XDR}" xmlns:a="#{DRAWING}" xmlns:r="#{REL}">#{pictures.join}</xdr:wsDr>)

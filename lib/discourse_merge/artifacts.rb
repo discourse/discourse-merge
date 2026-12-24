@@ -42,8 +42,14 @@ module BulkImport
           raise Error, "Upload path contains a symlink" if ancestor.symlink?
           ancestor = ancestor.parent
         end
-        if existing && (!path.file? || !path.realpath.to_s.start_with?(root.to_s + "/"))
-          raise Error, "Upload escapes its root or is missing"
+        if existing
+          unless path.file?
+            raise Error,
+                  "Missing upload #{relative.to_s.inspect}. Check the upload root and restore the file from a backup that includes uploads."
+          end
+          unless path.realpath.to_s.start_with?(root.to_s + "/")
+            raise Error, "Upload escapes its root"
+          end
         end
         path
       end
