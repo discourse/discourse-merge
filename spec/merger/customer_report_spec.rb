@@ -221,9 +221,14 @@ RSpec.describe BulkImport::DiscourseMerge::CLI, ".run" do
       category(3, "Field Notes"),
       incoming_secret,
     ]
+    system_accounts = [
+      { "id" => "-2", "username" => "discobot" },
+      { "id" => "-1", "username" => "system" },
+    ]
     inventory = {
       "source" => {
         "database" => "harbor_tools",
+        "system_accounts" => system_accounts,
         "categories" => categories,
         "grants" => [{ "category_id" => "4", "group_id" => "3", "permission_type" => "1" }],
         "groups" => [{ "id" => "47", "name" => "harbor_editors", "automatic" => "f" }],
@@ -257,6 +262,7 @@ RSpec.describe BulkImport::DiscourseMerge::CLI, ".run" do
       },
       "destination" => {
         "database" => "cedar_workshop",
+        "system_accounts" => system_accounts,
         "categories" => [
           category(21, "Product Support"),
           category(22, "Community Archive"),
