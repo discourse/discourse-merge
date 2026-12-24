@@ -45,10 +45,15 @@ Source and destination describe **content ownership**, not upgrade order. Pick o
 
 **Implemented checks:** `docker/merge-env` verifies core/plugin pins in each container and invokes native restore. `Runner#validate_setup!` checks the Rails destination identity, installed migration IDs on each side, and matching latest migration IDs. Full planning checks supported content and schema. Apply rechecks setup. Equal latest IDs alone do not establish complete schema equivalence. The backup suffix is evidence, not a compatibility guarantee.
 
-## Next increments (not current CLI features)
+## Read-only operator contract
 
-1. Add a read-only `inspect` and versioned build profiles covering core, plugin pins and supported upgrade paths. Report unknowns explicitly. Require the intended target build before recommending a profile. Keep explicit pins as an advanced option.
-2. Add `status --json` with a versioned contract: run ID, stage, blocker code, affected role, next allowed actions, required approvals and artifact references. Never include credentials, raw posts or private account lists. Keep human output and existing commands. `resume` is not a read-only status command.
-3. Extend the [native backup matrix](MAINTAINERS.md#cross-revision-rehearsal-december-24-2026) beyond two schema revisions of one release. Exercise different releases, an incompatible plugin, a target that is too old and interrupted physical recovery. Only advertise profiles proven by these tests.
+Check the local CLI help before using these commands. Older checkouts may provide only `list`.
 
-Destination reorganization and AI orchestration are separate future work. See the [runbook](MERGE-DOCKER.md) for commands that exist today.
+- `inspect` should report backup hints and host blockers separately from proven compatibility. A reviewed profile binds exact inputs and plugin pins to an independently confirmed target build. Never choose pins from archive contents or filenames alone. Keep explicit pins for advanced setups.
+- `status RUN_ID --json` should describe local evidence, affected role, next review steps, approvals and artifacts without credentials, raw posts or private account lists. Treat missing fields, unknown versions and blockers as reasons to stop. `resume` is not read-only.
+
+## Further validation
+
+Extend the [native backup matrix](MAINTAINERS.md#cross-revision-rehearsal-december-24-2026) beyond two schema revisions of one release. Exercise different releases, an incompatible plugin, a target that is too old and interrupted physical recovery. Only advertise profiles proven by these tests.
+
+Destination reorganization and AI orchestration are separate future work. See the [runbook](MERGE-DOCKER.md) for commands available in this checkout.
