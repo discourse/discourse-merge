@@ -675,6 +675,14 @@ class HostEnvironmentTest(unittest.TestCase):
                 status="passed", evidence_sha256={"plan.json": digest})))
         return evidence
 
+    def test_repeat_preview_prints_the_current_attempt_and_rejects_hash_only_approval(self):
+        run, _, _, _, approval = self.repeatable_run()
+        with patch.object(run, "show_command") as show:
+            run.show_plan_review(approval[1])
+        self.assertEqual(show.call_args.args[1:], ("continue", approval[:2], approval[2:]))
+        with self.assertRaisesRegex(ValueError, "different attempt"):
+            self.host_command(run, "continue", *approval[:2])
+
     def test_repeat_reset_resumes_after_first_rename_and_rejects_old_attempt_approval(self):
         run, destination, markers, name, approval = self.repeatable_run()
         evidence = self.record_apply(run, "verified", approval[1])

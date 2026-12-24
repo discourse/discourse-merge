@@ -2,13 +2,17 @@
 
 Choose one setup path below. Both produce a private project with `merge.yml` and an editable `mappings.xlsx`. Keep backups, credentials and project files outside the checkout. [Merge outcomes and upload modes](../README.md)
 
-## Short path
+## Which command should I use?
 
-1. Run `setup` with the two backups, a pinned core/plugin build, and the upload mode. Review the identified sites. Setup generates the prefilled workbook and stops.
-2. Edit the workbook (or use `import-workbook` for a returned copy), then run `docker/merge-env continue RUN_ID`. In S3 mode, add `--prepare-hosted-uploads` only after confirming the displayed target; this permits writes to that target before the preview. Without the flag, `continue` does not stage objects.
-3. Review `preview.md`, then run `docker/merge-env continue RUN_ID --plan-sha256 REVIEWED_HASH`. Explicitly approve access expansions with `--approve-access-changes` if shown. The tool takes the cold snapshot, applies and verifies the plan, generates the report, and exports the backup and redirect handoff. Restore-test that backup separately; this is not production cutover.
-
-Use `resume RUN_ID` to see where you stopped. Re-run `continue RUN_ID` after a verified apply to finish an interrupted report or export. If apply started but did not verify, `continue` directs you to `recover` instead of retrying. The individual commands remain available for manual operation and diagnostics.
+| Current state | Next step on the Docker host |
+| --- | --- |
+| No run yet | Start with `setup` below. If you lost your run ID, check `docker/merge-env list` first. |
+| Interrupted setup | `resume RUN_ID` **continues** setup and may restore data. It is not a read-only status check. |
+| Workbook ready | Review the workbook and [prepare hosted uploads if needed](#3-prepare-hosted-uploads). Use `continue RUN_ID` to generate a preview. |
+| Preview ready | Read `preview.md`. Run the **entire printed approval command**, including `--attempt` when shown. Never reuse an earlier command, even when the plan hash matches. |
+| Apply verified, export incomplete | Use `continue RUN_ID` to finish reporting and export without applying again. |
+| Apply failed after writes began | Preserve evidence and follow the printed `recover` instructions, not `reset`. |
+| Export complete, same backups but different mappings | [Reset a repeatable run](#7-try-another-workbook-from-the-same-backups) only after securing the handoff. New backups require a new run. |
 
 ## 1. Set up the merge environment
 
@@ -147,7 +151,7 @@ Keep the prepared source frozen. For a new `copy` or `preserve_remote` run, **se
 
 Existing runs created before repeat-run support, and `preuploaded` runs, keep the plan-specific cold snapshot workflow; for those runs omit `--attempt`. Web and workers stay stopped in both cases.
 
-For custom environments, run `merge_cli plan`, review the preview, and take a cold recovery snapshot of the same four components before applying.
+For custom environments, run `merge_cli plan`, review the preview, and take a cold recovery snapshot of the destination database, Redis, local uploads and project files before applying.
 
 ## 5. Apply and verify
 
