@@ -24,7 +24,7 @@ RSpec.describe PermalinksController do
         ["c/12", { category: }, %w[c/old-parent/old-child/12]],
         ["c/27", { tag: }, %w[c/retired-category/27]],
         ["tag/14", { tag: }, %w[tag/14 tag/stale/14]],
-        ["u/alex", { user: }, %w[u/alex users/alex]],
+        ["u/alex", { user: }, %w[u/alex users/alex]]
       ]
       examples.each do |key, target, paths|
         permalink = Fabricate(:permalink, url: "incoming/#{key}", **target)
@@ -48,7 +48,7 @@ RSpec.describe PermalinksController do
       [
         ["g/veras-team", "groups/veras-team/", "/g/#{group.name}"],
         ["badges/5", "badges/5/old-award", "/badges/#{badge.id}/#{badge.slug}"],
-        ["pub/old-page", "pub/old-page/", page.path],
+        ["pub/old-page", "pub/old-page/", page.path]
       ].each do |key, source, destination|
         Fabricate(:permalink, url: "incoming/#{key}", external_url: destination)
         get "/incoming/#{source}"
@@ -62,12 +62,16 @@ RSpec.describe PermalinksController do
       target = "/t/#{topic.id}/last"
       get target, headers: { "Accept" => "application/json" }
       expect(response.status).to eq(200)
-      expect(response.parsed_body["current_post_number"]).to eq(reply.post_number)
+      expect(response.parsed_body["current_post_number"]).to eq(
+        reply.post_number
+      )
 
       new_reply = Fabricate(:post, topic:)
       get target, headers: { "Accept" => "application/json" }
       expect(response.status).to eq(200)
-      expect(response.parsed_body["current_post_number"]).to eq(new_reply.post_number)
+      expect(response.parsed_body["current_post_number"]).to eq(
+        new_reply.post_number
+      )
     end
 
     it "resolves restricted reply and share links only for readers with access" do
