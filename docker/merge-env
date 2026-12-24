@@ -21,6 +21,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
+sys.dont_write_bytecode = True
 from resolve import canonical_path, host_key, safe_path, web_origin
 
 LABEL = "org.discourse.merge.run"
@@ -611,6 +612,8 @@ class Run:
         item = self.restore_input(role)
         p = Path(item["path"])
         require(inspect_backup(p) == item, f"{role} backup has changed. Start a fresh run.")
+        if "profile_hashes" in self.data:
+            require(file_hash(p) == self.data["profile_hashes"][role], f"{role} no longer matches the profile")
         exe = ["docker", "exec", cid]
         call(*exe, "install", "-d", "-m", "0700", "-o", "discourse", "-g", "discourse", "/shared/backups/default")
         with p.open("rb") as f:
@@ -1205,14 +1208,177 @@ def pinned_plugins(pins):
     return plugins
 
 
+def storage_requirements(backups, space_gib):
+    require(space_gib >= 0, "Space allowance must be nonnegative")
+    return max(space_gib * 2**30, 6 * sum(b["size"] for b in backups.values())), 5 * 2**30
+
+
+def enough_space(root, docker_root, amounts):
+    pools = {}
+    for path, amount in zip((root, docker_root), amounts):
+        dev = path.stat().st_dev
+        pools[dev] = (path, pools.get(dev, (None, 0))[1] + amount)
+    return all(shutil.disk_usage(path).free >= amount for path, amount in pools.values())
+
+
+def local_endpoint(query):
+    endpoint = os.environ.get("DOCKER_HOST")
+    if not endpoint or os.environ.get("DOCKER_CONTEXT"):
+        endpoint = query("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}",
+                         query("docker", "context", "show"))
+    require(endpoint.startswith("unix://"), "Run merge-env on the Docker host with a local Unix socket")
+
+
+def host_blockers(root, launcher, amounts):
+    issues = []
+    if sys.platform != "linux" or os.geteuid() != 0:
+        issues.append("linux_root_required")
+    if not shutil.which("git") or not shutil.which("sha256sum"):
+        issues.append("host_tools_missing")
+    if not (launcher / "launcher").is_file() or not os.access(launcher / "launcher", os.X_OK):
+        issues.append("launcher_missing")
+    if not all((launcher / "templates" / f"{name}.template.yml").is_file() for name in TEMPLATES):
+        issues.append("templates_missing")
+    base = root if root.exists() else root.parent
+    if (root.resolve() != root or not re.fullmatch(r"/[\w./-]+", str(root), re.ASCII)
+            or not base.is_dir() or not os.access(base, os.W_OK | os.X_OK)
+            or root.exists() and (root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077)):
+        issues.append("invalid_run_root")
+
+    def query(*cmd):
+        return call(*cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10).stdout.strip()
+
+    try:
+        local_endpoint(query)
+        docker_root = Path(query("docker", "info", "--format", "{{.DockerRootDir}}"))
+        require(docker_root.is_absolute() and docker_root.is_dir(), "Docker storage unavailable")
+        if base.is_dir() and not enough_space(base, docker_root, amounts):
+            issues.append("insufficient_space")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        issues.append("local_docker_unavailable")
+    return issues
+
+
+def check_header(item):
+    # Bound both input and output; this is a format probe, not an integrity or media check.
+    try:
+        with Path(item["path"]).open("rb") as stream:
+            sample = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(stream.read(65536), 512)
+        if item["path"].endswith(".tar.gz"):
+            tarfile.TarInfo.frombuf(sample, "utf-8", "replace")
+        else:
+            require(sample and b"\0" not in sample, "Expected a text dump")
+    except (zlib.error, tarfile.HeaderError):
+        raise ValueError("Invalid gzip or tar header") from None
+
+
+def backup_pair(args):
+    backups = {role: inspect_backup(getattr(args, role)) for role in ROLES}
+    require(not os.path.samefile(backups["source"]["path"], backups["destination"]["path"]),
+            "Identify two different backup files")
+    return backups
+
+
+def select_profile(args, backups):
+    # Profiles authorize executable plugin pins. Never discover them alongside untrusted backups.
+    path = args.profile
+    st = path.lstat()
+    require(path.is_file() and not path.is_symlink() and st.st_uid == os.geteuid()
+            and not st.st_mode & 0o077 and st.st_size <= 65536, "Use a private operator-owned build profile")
+    profile = json.loads(path.read_text())
+    require(isinstance(profile, dict) and set(profile) == {"version", "revision", "plugins", "source_url",
+            "target_schema", "source_sha256", "destination_sha256"} and type(profile["version"]) is int and profile["version"] == 1,
+            "Expected a version 1 build profile")
+    require(args.target and re.fullmatch("[0-9a-f]{40}", args.target) and args.target == profile["revision"],
+            "Profile must match the intended --target core commit")
+    require(isinstance(profile["target_schema"], str) and re.fullmatch("[0-9]{14}", profile["target_schema"]),
+            "Invalid target schema")
+    require(isinstance(profile["source_url"], str), "Invalid source origin")
+    origin(profile["source_url"])
+    pins = profile["plugins"]
+    require(isinstance(pins, list) and all(isinstance(pin, str) for pin in pins), "Expected plugin pins")
+    pinned_plugins(pins)
+    for role, item in backups.items():
+        require(item["path"].endswith(".tar.gz") and item["schema"] and item["schema"] <= profile["target_schema"],
+                f"{role} requires a full archive with a schema hint no newer than the target")
+        check_header(item)
+        require(file_hash(Path(item["path"])) == profile[role + "_sha256"], f"{role} does not match the profile")
+    return profile
+
+
+def inspect_inputs(args, root):
+    backups = {}
+    for role in ROLES:
+        try:
+            backups[role] = inspect_backup(getattr(args, role))
+            check_header(backups[role])
+        except (OSError, ValueError):
+            return dict(role=role, blockers=["invalid_backup"], actions=["check_backup_and_native_filename"])
+    if os.path.samefile(backups["source"]["path"], backups["destination"]["path"]):
+        return dict(blockers=["same_backup"], actions=["identify_distinct_backups"])
+    amounts = storage_requirements(backups, args.space_gib)
+    blockers = host_blockers(root, args.launcher, amounts)
+    inputs = {role: dict(format="sql" if item["path"].endswith(".sql.gz") else "tar",
+                         schema_hint=item["schema"], bytes=item["size"]) for role, item in backups.items()}
+    source, destination = (item["schema"] for item in backups.values())
+    if not source or not destination:
+        relation = "unknown"
+    elif source == destination:
+        relation = "equal_hints"
+    else:
+        relation = "source_older_hint" if source < destination else "destination_older_hint"
+    build = None
+    if args.profile:
+        try:
+            profile = select_profile(args, backups)
+            build = dict(revision=profile["revision"], target_schema=profile["target_schema"],
+                         plugin_commits=[pin.rpartition("@")[2] for pin in profile["plugins"]])
+        except (ValueError, OSError):
+            blockers.append("profile_not_matched" if args.target else "target_required")
+    elif args.target:
+        blockers.append("profile_required")
+    return dict(inputs=inputs, schema_relation=relation, build=build, compatibility="unverified",
+                run_bytes_required=amounts[0], docker_bytes_required=amounts[1], blockers=blockers,
+                actions=[] if blockers else ["review_profile_setup" if build else "review_build_and_media"])
+
+
+def report_read_only(args, root):
+    try:
+        if args.command == "inspect":
+            result = inspect_inputs(args, root)
+        else:
+            from run_status import read_status
+            result = read_status(root, args.run)
+    except (ValueError, OSError, RuntimeError):
+        # Never serialize input paths, state contents, Docker errors or credentials.
+        result = dict(blockers=["invalid_backup_pair_or_options" if args.command == "inspect" else "unreadable_run"],
+                      actions=[])
+    if args.json:
+        print(json.dumps(dict(version=1, command=args.command, **result)))
+    else:
+        for role, item in result.pop("inputs", {}).items():
+            hint = item["schema_hint"] or "unknown"
+            print(f"{role}: {item['format']}.gz, {item['bytes']:,} bytes, schema hint {hint}")
+        for key, value in result.items():
+            if isinstance(value, dict):
+                value = json.dumps(value)
+            elif isinstance(value, list):
+                value = ", ".join(value) or "none"
+            print(f"{key.replace('_', ' ')}: {value if value is not None else 'unknown'}")
+        if args.command == "inspect" and "compatibility" in result:
+            print("Filename hints cannot establish compatibility. Confirm plugins and restore-test on the target.")
+    if result["blockers"]:
+        raise SystemExit(1)
+
+
 def new_run(args, root):
     plugins = pinned_plugins(args.plugin)
     launcher = args.launcher.resolve(strict=True)
     require((launcher / "launcher").is_file(), "Supply the discourse_docker launcher directory")
     require(re.fullmatch("[0-9a-f]{40}", args.revision), "Supply a full Discourse commit hash")
-    backups = {s: inspect_backup(getattr(args, s)) for s in ROLES}
-    require(not os.path.samefile(backups["source"]["path"], backups["destination"]["path"]),
-            "Identify two different backup files")
+    backups = backup_pair(args)
+    if getattr(args, "profile", None):
+        require(backups == args.inspected, "Backup changed after profile inspection")
     for state in root.glob("merge-*/state.json"):
         for item in backups.values():
             require(not overlap(Path(item["path"]), state.parent / "runtime"),
@@ -1240,15 +1406,9 @@ def new_run(args, root):
             require(backups[role]["path"].endswith(".sql.gz"), "Stage SQL-only backups for remote media modes")
     # The stock launcher splits its volume arguments on whitespace.
     require(re.fullmatch(r"/[\w./-]+", str(root), re.ASCII), "Use a simple absolute run root for launcher mounts")
-    require(args.space_gib >= 0, "Space allowance must be nonnegative")
     docker_root = Path(output("docker", "info", "--format", "{{.DockerRootDir}}"))
-    required = max(args.space_gib * 2**30, 6 * sum(b["size"] for b in backups.values()))
-    pools = {}
-    for path, amount in ((root, required), (docker_root, 5 * 2**30)):
-        dev = path.stat().st_dev
-        pools[dev] = (path, pools.get(dev, (None, 0))[1] + amount)
-    for path, amount in pools.values():
-        require(shutil.disk_usage(path).free >= amount, f"Insufficient space on {path}: need {amount:,} bytes free")
+    require(enough_space(root, docker_root, storage_requirements(backups, args.space_gib)),
+            "Insufficient space for run and Docker storage")
     port = allocate_port(root, args.port)
     name = "merge-" + secrets.token_hex(8)
     names = (name, name + "-source", name + "-check")
@@ -1265,6 +1425,8 @@ def new_run(args, root):
                          pms=not args.exclude_pms, tags=not args.exclude_tags, done=[],
                          urls=dict(source=args.source_url.removesuffix("/"), destination=f"http://{args.review_host}:{port}")))
     run.runtime.mkdir()
+    if getattr(args, "profile", None):
+        run.data["profile_hashes"] = args.profile_hashes
     for role in archives:
         media[role] = str(run.runtime / f"{role}-input/uploads")
     st = run.runtime.stat()
@@ -1281,18 +1443,28 @@ def main():
     parser.add_argument("--root", type=Path, default=Path("/var/discourse/merge-runs"))
     subs = parser.add_subparsers(dest="command", required=True)
     setup = subs.add_parser("setup", help="Create a review environment and export its workbook")
-    setup.add_argument("--launcher", type=Path, default=Path("/var/discourse"))
-    for k in ("source", "destination", "source-url", "revision"):
-        setup.add_argument("--" + k, required=True)
+    inspect = subs.add_parser("inspect", help="Check local prerequisites and backup hints without creating a run")
+    status = subs.add_parser("status", help="Read local run state without starting Docker or resuming setup")
+    status.add_argument("run")
+    for command in (inspect, status):
+        command.add_argument("--json", action="store_true", help="Emit a versioned, redacted report")
+    for command in (inspect, setup):
+        command.add_argument("--launcher", type=Path, default=Path("/var/discourse"))
+        for role in ROLES:
+            command.add_argument("--" + role, required=True)
+        command.add_argument("--profile", type=Path, help="Reviewed private build profile for these two full backups")
+        command.add_argument("--target", help="Intended target core commit (required with --profile)")
+        command.add_argument("--space-gib", type=int, default=10, help="Minimum free run storage in GiB")
+    setup.add_argument("--source-url", help="Original source origin (required without --profile)")
+    setup.add_argument("--revision", help="Full core commit (required without --profile)")
     setup.add_argument("--settings", type=Path, help="Private uploader YAML on the Docker host")
     setup.add_argument("--review-host", default="merge.example.test")
     setup.add_argument("--port", type=int, default=0, help="Loopback port (default: allocate)")
     setup.add_argument("--mode", choices=("copy", "preserve_remote", "preuploaded"), default="copy")
     for side in ROLES:
         setup.add_argument("--" + side + "-media", type=Path)
-    setup.add_argument("--plugin", action="append", required=True, metavar="HTTPS_URL@COMMIT",
-                       help="Pin discourse-merge (required) and any other plugins to full commits")
-    setup.add_argument("--space-gib", type=int, default=10, help="Minimum free run storage in GiB")
+    setup.add_argument("--plugin", action="append", metavar="HTTPS_URL@COMMIT",
+                       help="Without --profile, pin discourse-merge and any other plugins to full commits")
     setup.add_argument("--exclude-pms", action="store_true")
     setup.add_argument("--exclude-tags", action="store_true")
     handoff = subs.add_parser("redirect-handoff", help="Create private routing files beside a custom environment's verified backup")
@@ -1333,6 +1505,19 @@ def main():
     cleanup.add_argument("run")
     cleanup.add_argument("--yes", action="store_true")
     args = parser.parse_args()
+    if args.command in ("inspect", "status"):
+        return report_read_only(args, args.root.absolute())
+    if args.command == "setup":
+        if args.profile:
+            require(args.mode == "copy" and all(x is None for x in (args.revision, args.plugin, args.source_url,
+                    args.settings, args.source_media, args.destination_media)),
+                    "Profiles use local copy mode instead of explicit pins, media settings and source URL")
+            args.inspected = backup_pair(args)
+            profile = select_profile(args, args.inspected)
+            args.revision, args.plugin, args.source_url = args.target, profile["plugins"], profile["source_url"]
+            args.profile_hashes = {role: profile[role + "_sha256"] for role in ROLES}
+        elif args.target or not (args.source_url and args.revision and args.plugin):
+            parser.error("setup needs --source-url, --revision and --plugin or --profile and --target")
     os.umask(0o077)
     if args.command == "redirect-handoff":
         backup = Path(inspect_backup(args.backup)["path"])
@@ -1353,11 +1538,7 @@ def main():
             status = "cleaned" if state.get("cleaned") else "retiring" if state.get("retiring") else state.get("active") or (state["done"] or ["allocated"])[-1]
             print(file.parent.name, status)
         return
-    endpoint = os.environ.get("DOCKER_HOST")
-    if not endpoint or os.environ.get("DOCKER_CONTEXT"):
-        endpoint = output("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}",
-                          output("docker", "context", "show"))
-    require(endpoint.startswith("unix://"), "Run merge-env on the Docker host with a local Unix socket")
+    local_endpoint(output)
     if args.command == "setup":
         with (root / ".allocation.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

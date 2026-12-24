@@ -12,6 +12,8 @@ Use `resume RUN_ID` to see where you stopped. Re-run `continue RUN_ID` after a v
 
 ## 1. Set up the merge environment
 
+**Before changing anything**, [inspect the backups or check a run](INSPECTION.md). Use `docker/merge-env status RUN_ID` for a read-only check; `resume` can restart provisioning and restores. For a reviewed pair of full local archives, `--profile` with `--target` replaces manual build pins and the source URL.
+
 **Prerequisites.** Run as root on a Linux host with Python 3.9+, Git, GNU coreutils, a local Docker daemon and the standard all-in-one launcher (default `/var/discourse`). Have both native backups on the host and space for the image, restored databases, prepared source, media, recovery snapshot and export. Pin a fetchable Discourse core commit that provides `script/disco` and plugin Gemfile activation, and supports both backups’ migrations and plugins. The merger and its workbook dependency are installed with the plugin, not patched into core. [Discourse Docker installation](https://github.com/discourse/discourse_docker)
 
 From the **plugin checkout root on the Docker host**, set `CORE_COMMIT` and `MERGE_COMMIT` to the full, 40-character lowercase hexadecimal commits for Discourse core and this plugin respectively. Replace `OWNER` with the actual repository owner. Keep the native backup filenames and version suffixes intact.

@@ -742,4 +742,8 @@ class HostEnvironmentTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # The documented host test entry point also runs the read-only CLI suites.
+    from inspection_test import InspectionTest
+    from run_status_test import StatusTest
+
     unittest.main()
