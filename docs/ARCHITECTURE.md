@@ -30,6 +30,7 @@ flowchart TD
 - **Host**: a dedicated Linux Docker host with launcher/templates (default `/var/discourse`), not a preconfigured `app` site. Run from a separate tool checkout. The manager copies launcher inputs into private run storage (`/var/discourse/merge-runs/<id>` by default). It fetches pinned commits, not local edits. It owns containers, logs, snapshots and recovery.
 - **Engine**: `script/disco merge` in the destination copy reads `incoming_forum` with SELECT access and writes `discourse`. The source container is for restore and upgrade, not a live-site connection. The plugin owns mappings, validation, execution and verification. No second merge implementation in Python or in the skill.
 - **Media**: local copy, retained remote references or preuploaded objects. Hosted preparation can write outside the rehearsal before a plan exists: require separate approval of the target. A database snapshot does not undo external writes.
+- **Storage keys**: the uploader file stays on the host. The manager copies it into the destination container for target checks and upload preparation, then removes it. Recovery snapshots must never contain it. Plan, apply and verify use upload receipts, not keys.
 - **Handoff**: no automatic cutover. Check the restored site, permissions, links and both sets of media. Preserve approved artifacts outside disposable storage. Old-host forwarding is a separate operation.
 
 ## Different Discourse versions
