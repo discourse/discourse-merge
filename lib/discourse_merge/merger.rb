@@ -6,6 +6,7 @@ require_relative "support"
 require_relative "matched_activity"
 require_relative "content_transfer"
 require_relative "group_mapping"
+require_relative "canonical_accounts"
 require_relative "redirect_transfer"
 require_relative "topic_link_rows"
 require File.join(BulkImport::DiscourseMerge::Runtime::CORE_ROOT, "script/bulk_import/base")
@@ -228,14 +229,12 @@ module BulkImport::DiscourseMerge
             @groups[id] = target if target
             id
           end
-      [-1, -2].each do |id|
-        source =
-          source_raw_connection.exec_params("SELECT username FROM users WHERE id=$1", [id]).first
-        unless source && User.find(id).username == source.fetch("username")
-          raise Error, "Canonical system account differs: #{id}"
-        end
-        @users[id] = id
-      end
+      ids =
+        CanonicalAccounts.validate!(
+          CanonicalAccounts.capture(source_raw_connection),
+          CanonicalAccounts.capture(@raw_connection),
+        )
+      ids.each { |id| @users[id] = id }
     end
 
     def load_indexes

@@ -42,9 +42,14 @@ RSpec.describe BulkImport::DiscourseMerge::Planner do
         "read_restricted" => "f",
       }
       grant = { "category_id" => "1", "group_id" => "0", "permission_type" => "1" }
+      system_accounts = [
+        { "id" => "-2", "username" => "discobot" },
+        { "id" => "-1", "username" => "system" },
+      ]
       @inventory = {
         "source" => {
           "database" => "incoming",
+          "system_accounts" => system_accounts.deep_dup,
           "categories" => [category],
           "topics" => [
             { "id" => "10", "category_id" => "1", "archetype" => "regular", "visible" => "t" },
@@ -54,12 +59,48 @@ RSpec.describe BulkImport::DiscourseMerge::Planner do
         },
         "destination" => {
           "database" => "destination",
+          "system_accounts" => system_accounts.deep_dup,
           "categories" => [category.merge("name" => "Support")],
           "grants" => [grant],
         },
       }
       BulkImport::DiscourseMerge::TemplateExporter.new(@configuration, @inventory).export
       example.run
+    end
+  end
+
+  describe "#build" do
+    it "blocks a full plan when the source is missing a canonical account" do
+      @inventory.fetch("source").fetch("system_accounts").reject! { |row| row["id"] == "-1" }
+      planner = described_class.new(@configuration, @inventory)
+
+      expect { planner.build }.to raise_error(
+        BulkImport::DiscourseMerge::Error,
+        "Canonical system account missing from source: -1",
+      )
+    end
+
+    it "blocks a full plan when the destination is missing a canonical account" do
+      @inventory.fetch("destination").fetch("system_accounts").reject! { |row| row["id"] == "-2" }
+      planner = described_class.new(@configuration, @inventory)
+
+      expect { planner.build }.to raise_error(
+        BulkImport::DiscourseMerge::Error,
+        "Canonical system account missing from destination: -2",
+      )
+    end
+
+    it "blocks a full plan when a canonical account username differs but still validates mappings" do
+      @inventory.fetch("destination").fetch("system_accounts").find { |row| row["id"] == "-2" }[
+        "username"
+      ] = "another_bot"
+      planner = described_class.new(@configuration, @inventory)
+
+      expect(planner.build(mappings_only: true)).to eq(true)
+      expect { planner.build }.to raise_error(
+        BulkImport::DiscourseMerge::Error,
+        "Canonical system account differs: -2",
+      )
     end
   end
 

@@ -6,6 +6,7 @@ require_relative "group_mapping"
 require_relative "prepared_uploads"
 require_relative "audience"
 require_relative "content_policy"
+require_relative "canonical_accounts"
 require_relative "redirect_review"
 
 module BulkImport::DiscourseMerge
@@ -107,6 +108,12 @@ module BulkImport::DiscourseMerge
         raise Error, "Configuration changed while planning; run the command again"
       end
       source, destination = @inventory.values_at("source", "destination")
+      unless mappings_only
+        CanonicalAccounts.validate!(
+          source.fetch("system_accounts", []),
+          destination.fetch("system_accounts", []),
+        )
+      end
       source_categories = source.fetch("categories").index_by { |row| row.fetch("id").to_i }
       source_category_paths =
         source_categories.to_h do |id, row|
