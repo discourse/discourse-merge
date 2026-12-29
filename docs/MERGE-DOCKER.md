@@ -14,19 +14,19 @@ Use `resume RUN_ID` to see where you stopped. Re-run `continue RUN_ID` after a v
 
 **Prerequisites.** Run as root on a Linux host with Python 3.9+, Git, GNU coreutils, a local Docker daemon and the standard all-in-one launcher (default `/var/discourse`). Have both native backups on the host and space for the image, restored databases, prepared source, media, recovery snapshot and export. Pin a fetchable Discourse core commit that provides `script/disco` and plugin Gemfile activation, and supports both backups’ migrations and plugins. The merger and its workbook dependency are installed with the plugin, not patched into core. [Discourse Docker installation](https://github.com/discourse/discourse_docker)
 
-From the **plugin checkout root on the Docker host**, set `CORE_COMMIT` and `MERGE_COMMIT` to the full, 40-character lowercase hexadecimal commits for Discourse core and this plugin respectively. Replace `OWNER` with the actual repository owner. Keep the native backup filenames and version suffixes intact.
+From the **plugin checkout root on the Docker host**, set `CORE_COMMIT` and `MERGE_COMMIT` to the full, 40-character lowercase hexadecimal commits for Discourse core and this plugin respectively. The example uses the upstream repository. If testing a fork, change the repository URL to the fork containing the pinned commit. Keep the native backup filenames and version suffixes intact.
 
 Setup requires exactly one pin for `https://HOST/OWNER/discourse-merge[.git]@FULL_COMMIT` (the `.git` suffix is optional). The repository basename must be `discourse-merge` so the launcher installs it at `plugins/discourse-merge`. The launcher fetches the repository over HTTPS and checks out the supplied commit; the local host checkout is not mounted or copied into the image. Use repositories the launcher can fetch. Pin any other required plugins with additional `--plugin` arguments, each with a distinct install directory.
 
 ```bash
 MERGE_ENV=docker/merge-env
-MERGE_PLUGIN="https://github.com/OWNER/discourse-merge.git@$MERGE_COMMIT"
+MERGE_PLUGIN="https://github.com/discourse/discourse-merge.git@$MERGE_COMMIT"
 "$MERGE_ENV" setup --revision "$CORE_COMMIT" --plugin "$MERGE_PLUGIN" \
   --source /backups/source-v20260101000000.tar.gz --source-url https://old.example.test \
   --destination /backups/destination-v20260201000000.tar.gz
 ```
 
-- **Local uploads** use the default `copy` mode. Include the files in the backups.
+- **Local uploads** use the default `copy` mode. Use `.tar.gz` backups that include uploads. Setup warns for each `.sql.gz` in copy mode because SQL alone contains no media files. Continue in copy mode only if those sites need no local files. Otherwise stop before confirmation and repeat setup with the correct backups or upload mode.
 - **Preupload both self-hosted sites to Discourse hosting.** Pass both original archives directly. From the checkout root, substitute your backup paths and original source URL.
 
   ```bash
@@ -70,6 +70,9 @@ Keep PostgreSQL and Redis ready, disable email, and stop supervised Unicorn or P
 In the **destination Discourse checkout as the application user**, choose a writable private project path and run:
 
 ```bash
+# Confirm that this checkout can load the CLI and workbook dependency before setup.
+RAILS_ENV=production DISCOURSE_DISABLE_EMAILS=yes BUNDLE_WITH=generic_import script/disco merge --help
+
 PROJECT=/absolute/path/to/private/merge-project
 merge_cli() {
   RAILS_ENV=production DISCOURSE_DISABLE_EMAILS=yes BUNDLE_WITH=generic_import \
@@ -153,7 +156,7 @@ Run the **continue** command printed after planning, or **apply** if stepping th
 
 If apply fails after mutation begins, keep the run evidence. Inspect the failure, then use the printed **recover** command for the reviewed snapshot. Recovery keeps the failed storage and logs at the reported path and restores the pre-apply project. If interrupted, repeat that recovery command. After a correction, return to step 4.
 
-For custom environments, use the apply command printed by planning. Restore all four baseline components after a failed mutation.
+For custom environments, use the apply command printed by planning. Restore all four baseline components after a failed mutation. A logical database restore can change the database identity even when the content is identical. Generate and review a new plan after restoring; never reuse the old hash or delete the failed run marker to force a retry.
 
 ## 6. Export and hand off the backup
 

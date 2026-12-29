@@ -194,7 +194,7 @@ module BulkImport::DiscourseMerge
         inventory,
         store.target,
       ) do |side, table, columns, rows, root, read_prefix|
-        if table == "optimized_images" && GlobalSetting.enable_vips_image_processing
+        if table == "optimized_images" && vips_enabled?
           # Linux terminates the image worker when its spawning thread exits.
           # Start it on the coordinator before the short-lived batch threads run.
           DiscourseVips.version
@@ -703,6 +703,12 @@ module BulkImport::DiscourseMerge
       downloaded&.close!
     end
 
+    def vips_enabled?
+      # Core removed the setting when Vips became the only image processor.
+      !GlobalSetting.respond_to?(:enable_vips_image_processing) ||
+        GlobalSetting.enable_vips_image_processing
+    end
+
     def resize_thumbnail(original, output, row)
       attempts ||= 0
       attempts += 1
@@ -717,7 +723,8 @@ module BulkImport::DiscourseMerge
         retry
       end
       # Discourse's ImageMagick decoder can read some archival JPEGs rejected by jpegli.
-      unless defined?(DiscourseVips::InvalidImage) && error.is_a?(DiscourseVips::InvalidImage) &&
+      unless OptimizedImage.respond_to?(:optimize) && defined?(DiscourseVips::InvalidImage) &&
+               error.is_a?(DiscourseVips::InvalidImage) &&
                %w[.jpg .jpeg].include?(original.extname.downcase)
         raise
       end

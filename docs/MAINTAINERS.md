@@ -66,6 +66,41 @@ swap. Host `continue` and the physical snapshot workflow are covered by tests
 with mocked Docker calls. This is not evidence of live S3 writes, a native
 full backup with uploads, or arbitrary cross-version compatibility.
 
+### Cross-revision rehearsal (December 24, 2026)
+
+Both upstream revisions below identify as `2026.12.0-latest`, but their
+migration histories differ. A release label alone is not an upgrade test.
+
+| Fixture build | Latest migration | Applied migrations |
+| --- | --- | ---: |
+| `cfe89bfc830571cfa1cc4ecb434522dfe2325b6e` | `20261215055845` | 2,702 |
+| `bc05ab50d656fb6c60d3eb73c9f21a4d66e2cce8` | `20261216225114` | 2,706 |
+
+To repeat this matrix on isolated infrastructure:
+
+1. On each build, seed separate source and destination sites using the
+   `member_review.rb` fixture stages. Save the source reply IDs. Take a native
+   full backup including uploads of each site. Keep the four archives separate.
+2. On the newer build, restore old source + new destination. Repeat in a
+   separate environment with new source + old destination. Use native restore,
+   keep the sites' upload trees separate and compare ordered `schema_migrations`
+   after restore. Both older copies applied four migrations.
+3. As negative controls, connect setup-only preflight to a separate, unmigrated
+   database copy from the older build in each role. Both checks blocked before
+   planning and identified the affected role. Do not edit migration history.
+4. Follow the mapping and report assertions in `spec/fixtures/project.sh` on
+   the migrated pairs. Review each plan, snapshot, apply and run `verify`.
+   Each direction passed 86 checks twice and produced the expected four
+   account outcomes on two report runs.
+5. Export each merged site as a native full backup. Restore to a fresh database
+   with an empty uploads directory on the newer build. Run the fixture's
+   `verify` stage and compare original upload checksums with the pre-export
+   originals. Both restores passed; all seven originals matched in each.
+
+This manual rehearsal used the plugin CLI, isolated databases and locally
+adapted fixture paths, not the stock launcher. It does not certify different
+release lines, downgrades, physical recovery or other plugin combinations.
+
 ### GitHub CI
 
 The `CI` workflow runs on pull requests and pushes to `main`. It checks host

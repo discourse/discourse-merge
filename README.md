@@ -2,6 +2,8 @@
 
 The **source** contributes incoming members and discussions. The **destination** keeps its settings, appearance and existing community. The merger works on restored backups. Posts made after those snapshots will be missing from the rehearsal. For cutover, freeze writes on both live sites and repeat the reviewed workflow with final backups and the intended destination URL.
 
+For a managed rehearsal, start with the [host CLI](docs/MERGE-DOCKER.md). The [architecture and version policy](docs/ARCHITECTURE.md) explains where the plugin runs. An optional [operator skill](skills/discourse-merge/SKILL.md) documents the same CLI workflow.
+
 ## Install and run
 
 Install this repository as `plugins/discourse-merge` in a **separate rehearsal Discourse installation** on a compatible core revision (requires the `script/disco` launcher and plugin Gemfile support). From that Discourse checkout, as its application user:

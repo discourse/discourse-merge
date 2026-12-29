@@ -581,29 +581,38 @@ module BulkImport::DiscourseMerge
       Planner.new(configuration, inventory, workbook: path).build(mappings_only: true)
     end
 
-    def self.parse(bytes)
-      Zip::File.open_buffer(bytes) do |zip|
-        reader =
-          Compression::SafeZipReader.new(
-            zip,
-            max_entries: 10_000,
-            max_total_bytes: 512 * 1024 * 1024,
-          )
-        reader.validate!
-        reader.entries.each do |entry|
-          if entry.name.match?(%r{vbaProject|embeddings/}i)
-            raise Error, "Macro-enabled workbooks are unsupported"
-          end
-          next if entry.directory?
-          data = reader.read_entry(entry, max_bytes: 512 * 1024 * 1024)
-          if entry.name == "[Content_Types].xml" && data.include?("macroEnabled")
-            raise Error, "Macro-enabled workbooks are unsupported"
-          end
-          if entry.name.end_with?(".xml", ".rels") && data.match?(/<!DOCTYPE|<!ENTITY/i)
-            raise Error, "Workbook XML entities are unsupported"
+    # SafeZipReader opens a path. Validate a private copy of the same bytes
+    # passed to RubyXL, not a user-supplied path that could change between reads.
+    def self.each_part(bytes)
+      limit = 512 * 1024 * 1024
+      Tempfile.create(%w[merge-workbook .xlsx], binmode: true) do |file|
+        file.write(bytes)
+        file.flush
+        Compression::SafeZipReader.open(
+          file.path,
+          max_entries: 10_000,
+          max_total_bytes: limit,
+        ) do |reader|
+          reader.entries.each do |entry|
+            if entry.name.match?(%r{vbaProject|embeddings/}i)
+              raise Error, "Macro-enabled workbooks are unsupported"
+            end
+            next if entry.directory?
+            data = reader.read_entry(entry, max_bytes: limit)
+            if entry.name == "[Content_Types].xml" && data.include?("macroEnabled")
+              raise Error, "Macro-enabled workbooks are unsupported"
+            end
+            if entry.name.end_with?(".xml", ".rels") && data.match?(/<!DOCTYPE|<!ENTITY/i)
+              raise Error, "Workbook XML entities are unsupported"
+            end
+            yield entry.name, data if block_given?
           end
         end
       end
+    end
+
+    def self.parse(bytes)
+      each_part(bytes)
       RubyXL::Parser.parse_buffer(bytes)
     end
 

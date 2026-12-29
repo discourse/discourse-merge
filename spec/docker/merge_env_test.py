@@ -82,6 +82,27 @@ class HostEnvironmentTest(unittest.TestCase):
     def start(self):
         return env.new_run(self.args, self.root)
 
+    def test_copy_warns_about_sql_only_inputs_before_setup_and_confirmation(self):
+        self.args.mode = "copy"
+        self.args.source_media = None
+        self.backup_archive("destination", [("dump.sql.gz", gzip.compress(b"destination"))])
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            run = self.start()
+            self.assertIn("source backup is SQL-only", warnings.getvalue())
+            with patch.object(run, "identify", return_value=dict(title="Forum", topics=10)), patch(
+                "builtins.input", side_effect=["", "", "n"]
+            ), self.assertRaisesRegex(ValueError, "Stopped before mappings"):
+                run.confirm(dict(source="src", destination="dst"))
+            self.assertEqual(warnings.getvalue().count("source backup is SQL-only"), 2)
+            self.assertNotIn("destination backup", warnings.getvalue())
+
+    def test_remote_modes_expect_sql_only_backups(self):
+        self.args.source_media = None
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            for self.args.mode in ("preserve_remote", "preuploaded"):
+                self.start()
+            self.assertEqual(warnings.getvalue(), "")
+
     def test_setup_requires_one_canonical_merge_plugin_pin(self):
         for pins, error in (
             ([], "Setup requires --plugin"),
@@ -109,10 +130,27 @@ class HostEnvironmentTest(unittest.TestCase):
         self.assertEqual(commands[1][-3:], ("/var/www/discourse/plugins/discourse-merge", "rev-parse", "HEAD"))
         self.assertEqual(commands[2], ("docker", "exec", "-u", "discourse", "-w", "/var/www/discourse", "cid",
                                        "script/disco", "merge", "--help"))
-        with patch.object(env, "output", side_effect=[self.args.revision, "different"]) as result:
-            with self.assertRaisesRegex(ValueError, "different revision of plugin discourse-merge"):
-                run.check_build("cid", "destination")
-            self.assertEqual(result.call_count, 2)
+
+    def test_check_build_rejects_wrong_revision_before_restoring_each_site(self):
+        valid = [self.args.revision, MERGE_REV, "inspect-uploads --workbook"]
+        wrong = "c" * 40
+        for role in env.ROLES:
+            for revisions, error in (
+                ([wrong], "Discourse revision"),
+                ([self.args.revision, wrong], "revision of plugin discourse-merge"),
+            ):
+                with self.subTest(role=role, error=error):
+                    run = self.start()
+                    run.data["done"] = ["bootstrap"]
+                    observed = valid + revisions if role == "destination" else revisions
+                    with patch.object(run, "create", side_effect=env.ROLES), patch.object(run, "ready"), \
+                            patch.object(env, "call"), patch.object(env, "output", side_effect=observed) as result, \
+                            patch.object(run, "restore") as restore:
+                        with self.assertRaisesRegex(ValueError, f"{role} image has a different {error}"):
+                            run.setup()
+                        self.assertEqual(result.call_count, len(observed))
+                        self.assertEqual([c.args[0] for c in restore.call_args_list],
+                                         ["source"] if role == "destination" else [])
 
     def test_review_command_passes_host_marker_and_workbook_stdin_through_disco(self):
         run = self.start()
