@@ -26,6 +26,7 @@ loader = importlib.machinery.SourceFileLoader("merge_env", str(ENTRY))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 env = importlib.util.module_from_spec(spec)
 loader.exec_module(env)
+from guided_test import GuidedTest
 
 
 class HostEnvironmentTest(unittest.TestCase):

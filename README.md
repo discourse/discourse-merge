@@ -1,5 +1,7 @@
 # Discourse Merge
 
+**For human operators:** on a prepared rehearsal host, run `bin/merge` in a terminal. The [guided workflow](docs/GUIDED.md) lets you select a project by name, review a preview and confirm decisions without copying internal IDs or hashes. It needs both the repeat-run and inspection features. Use `docker/merge-env` for automation and advanced setup.
+
 The **source** contributes incoming members and discussions. The **destination** keeps its settings, appearance and existing community. The merger works on restored backups. Posts made after those snapshots will be missing from the rehearsal. For cutover, freeze writes on both live sites and repeat the reviewed workflow with final backups and the intended destination URL.
 
 For a managed rehearsal, start with the [host CLI](docs/MERGE-DOCKER.md). The [architecture and version policy](docs/ARCHITECTURE.md) explains where the plugin runs. An optional [operator skill](skills/discourse-merge/SKILL.md) documents the same CLI workflow.
