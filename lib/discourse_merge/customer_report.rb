@@ -242,6 +242,8 @@ module BulkImport::DiscourseMerge
             "- Incoming and destination media were prepared for hosted storage before export."
           elsif @plan.data.fetch("upload_policy").fetch("mode") == "preserve_remote"
             "- Remote media references and metadata were verified. Media remains at its existing origins."
+          elsif @plan.data.dig("upload_policy", "remote_destination_uploads")
+            "- Rehearsal only. Copied originals were checked byte for byte. Destination files at remote URLs, and incoming files matched to them, were not. Hosted storage was not written or tested."
           else
             "- Local upload originals were checked byte for byte."
           end

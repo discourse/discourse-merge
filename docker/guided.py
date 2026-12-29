@@ -117,10 +117,19 @@ class Guide:
         require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", self.name) and
                 not self.name.lower().startswith("merge-"), "Use a short descriptive name, not a run ID")
         source = input("Import FROM (full archive): ").strip()
-        destination = input("Keep AS destination (full archive): ").strip()
-        require(all(p.endswith(".tar.gz") for p in (source, destination)), "Use full archives for guided local copy")
+        destination = input("Keep AS destination (full archive, or .sql.gz if its files are in hosted storage): ").strip()
+        require(source.endswith(".tar.gz"), "Use a full source archive that includes its uploads")
+        require(destination.endswith((".tar.gz", ".sql.gz")), "Use a native .tar.gz or .sql.gz destination backup")
+        remote = destination.endswith(".sql.gz")
+        if remote:
+            print("This destination backup has no upload files.")
+            choice = choose("Where are the destination's uploads?", ["Already in hosted storage", "On the destination server"])
+            require(choice == 0, "Create a full destination backup that includes uploads, then start again")
+            print("Rehearsal only: no storage credentials are used and nothing is written to hosted storage.")
+            print("The export is for testing, not launch. Restored pages load destination files from their existing URLs.")
         common = ["--source", source, "--destination", destination]
-        profile = input("Trusted private build profile (Enter for explicit pins): ").strip()
+        # Profiles bind two full archives.
+        profile = "" if remote else input("Trusted private build profile (Enter for explicit pins): ").strip()
         core = input("Confirmed target core commit: ").strip()
         if profile:
             common.extend(["--profile", profile, "--target", core])

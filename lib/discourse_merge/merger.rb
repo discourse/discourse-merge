@@ -489,6 +489,16 @@ module BulkImport::DiscourseMerge
                 raise Error, "Anomalous upload hash collides: #{original}"
               end
               reused = Upload.unscoped.find(existing.fetch(row["sha1"]))
+              if Media.remote?(reused.url)
+                # The destination keeps serving its own file. Its bytes are not available here.
+                Media.validate_reuse!(row, reused.attributes)
+                remember_media_url(
+                  row.fetch("url"),
+                  Media.remote_url(reused.url, @configuration.data.fetch("destination_url")),
+                )
+                @uploads[original] = reused.id
+                next
+              end
               unless reused.url.start_with?("/uploads/default/")
                 raise Error, "Reused upload must be local"
               end

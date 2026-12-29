@@ -738,7 +738,7 @@ module BulkImport::DiscourseMerge
       expected.each do |row|
         original = row.fetch("id").to_i
         upload = actual.fetch(@maps[:uploads].fetch(original))
-        if original > 0 && !remote
+        if original > 0 && !remote && !Media.remote?(upload.url)
           source_file =
             Pathname.new(@plan.data.dig("upload_policy", "source_upload_root")).join(
               row.fetch("url").delete_prefix("/uploads/default/"),

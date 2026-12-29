@@ -385,9 +385,11 @@ def warn_missing_uploads(mode, backups):
     if mode == "copy":
         for role in ROLES:
             if backups[role]["path"].endswith(".sql.gz"):
+                advice = ("If its files are already in hosted storage, copy mode rehearses the merge without storage "
+                          "credentials or writes. Do not launch from that export."
+                          if role == "destination" else "For remote media, review --mode preserve_remote or preuploaded.")
                 print(f"Warning: {role} backup is SQL-only and contains no uploads. "
-                      "If this site has local uploads, use a .tar.gz including uploads. "
-                      "For remote media, review --mode preserve_remote or preuploaded.", file=sys.stderr)
+                      f"If this site has local uploads, use a .tar.gz including uploads. {advice}", file=sys.stderr)
 
 
 def archive_roles(mode, backups):
@@ -1356,6 +1358,8 @@ done
             sync_directory(exports)
             record["complete"] = True
             self.save()
+        if policy.get("remote_destination_uploads"):
+            print("Rehearsal only: hosted uploads were not prepared. Do not launch from this backup.")
         print(f"Verified handoff backup: {target}\nSHA-256: {record['sha256']}", flush=True)
 
     def show_retained(self):

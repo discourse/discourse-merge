@@ -97,6 +97,16 @@ class HostEnvironmentTest(unittest.TestCase):
             self.assertEqual(warnings.getvalue().count("source backup is SQL-only"), 2)
             self.assertNotIn("destination backup", warnings.getvalue())
 
+    def test_copy_accepts_a_hosted_destination_without_storage_settings(self):
+        self.args.mode = "copy"
+        self.args.source_media = None
+        self.backup_archive("source", [("dump.sql.gz", gzip.compress(b"source"))])
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            run = self.start()
+        self.assertIn("without storage credentials or writes. Do not launch", warnings.getvalue())
+        self.assertIsNone(run.data["settings_path"])
+        self.assertEqual(run.env("destination")["DISCOURSE_ENABLE_S3_UPLOADS"], "false")
+
     def test_remote_modes_expect_sql_only_backups(self):
         self.args.source_media = None
         with contextlib.redirect_stderr(io.StringIO()) as warnings:

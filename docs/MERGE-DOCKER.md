@@ -32,7 +32,7 @@ MERGE_PLUGIN="https://github.com/discourse/discourse-merge.git@$MERGE_COMMIT"
   --destination /backups/destination-v20260201000000.tar.gz
 ```
 
-- **Local uploads** use the default `copy` mode. Use `.tar.gz` backups that include uploads. Setup warns for each `.sql.gz` in copy mode because SQL alone contains no media files. Continue in copy mode only if those sites need no local files. Otherwise stop before confirmation and repeat setup with the correct backups or upload mode.
+- **Local uploads** use the default `copy` mode. Use `.tar.gz` backups that include uploads. Setup warns for each `.sql.gz` in copy mode because SQL alone contains no media files. Continue in copy mode only if those sites need no local files, or to [rehearse a hosted destination](GUIDED.md#rehearse-a-hosted-destination) without storage access. Otherwise stop before confirmation and repeat setup with the correct backups or upload mode.
 - **Preupload both self-hosted sites to Discourse hosting.** Pass both original archives directly. From the checkout root, substitute your backup paths and original source URL.
 
   ```bash

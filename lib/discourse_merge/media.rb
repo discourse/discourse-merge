@@ -31,6 +31,10 @@ module BulkImport::DiscourseMerge
       final
     end
 
+    def self.remote?(url)
+      url.to_s.match?(%r{\A(?:https?:)?//}i)
+    end
+
     def self.validate_reuse!(incoming, existing)
       unless incoming.fetch("sha1") == existing.fetch("sha1") &&
                incoming.fetch("filesize").to_i == existing.fetch("filesize").to_i
