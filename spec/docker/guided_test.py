@@ -82,6 +82,23 @@ class GuidedTest(unittest.TestCase):
             self.assertRaises(SystemExit, self.guide.new, "Spring")
         invoke.assert_called_once()
 
+    def test_hosted_destination_rehearsal(self):
+        pin = "https://github.com/discourse/discourse-merge.git@" + "a" * 40
+        with patch.object(self.guide, "invoke") as invoke, patch("builtins.input", side_effect=[
+                "a.tar.gz", "b.sql.gz", "1", "core", "https://source.test", pin, ""]):
+            self.guide.new("Spring")
+        self.assertEqual([c.args[0] for c in invoke.call_args_list], ["inspect", "setup"])
+        setup = invoke.call_args_list[1].args
+        self.assertIn(pin, setup)
+        self.assertNotIn("--mode", setup)
+        self.assertNotIn("--settings", setup)
+        self.assertIn("nothing is written to hosted storage", self.output.getvalue())
+        for answers, error in ((["a.tar.gz", "b.sql.gz", "2"], "full destination backup"),
+                               (["a.sql.gz", "b.sql.gz"], "full source archive")):
+            with patch.object(self.guide, "invoke") as invoke, patch("builtins.input", side_effect=answers):
+                self.assertRaisesRegex(ValueError, error, self.guide.new, "Spring")
+            invoke.assert_not_called()
+
     def test_planning_stops_before_apply(self):
         with patch.object(self.Run, "plan", return_value=self.digest), patch("builtins.input", return_value="PLAN Spring"):
             self.guide.dispatch("continue", dict(stage="workbook", attempt=None))

@@ -489,6 +489,10 @@ module BulkImport::DiscourseMerge
       return if @configuration.preserve_remote?
       root = Pathname.new(plan.dig("upload_policy", "source_upload_root")).realpath
       allowed = plan.dig("upload_policy", "source_hash_discrepancy_ids")
+      remote =
+        Array(inventory.dig("destination", "uploads"))
+          .select { |row| row["sha1"].present? && Media.remote?(row["url"]) }
+          .index_by { |row| row["sha1"] }
       inventory
         .dig("source", "uploads")
         .each do |upload|
@@ -506,6 +510,14 @@ module BulkImport::DiscourseMerge
             raise Error,
                   "Upload #{upload["id"]} differs from its recorded hash; investigate before accepting an exception"
           end
+          next unless (existing = remote[upload["sha1"]])
+          if allowed.include?(upload.fetch("id").to_i)
+            raise Error, "Anomalous upload hash collides: #{upload["id"]}"
+          end
+          if [true, "t"].include?(existing["secure"])
+            raise Error, "Cannot reuse protected destination upload #{existing["id"]}"
+          end
+          Media.validate_reuse!(upload, existing)
         end
     end
 

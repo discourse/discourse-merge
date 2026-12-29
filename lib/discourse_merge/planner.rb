@@ -461,6 +461,23 @@ module BulkImport::DiscourseMerge
           Media.remote_url(row.fetch("url"), @configuration.data.fetch("source_url"))
         end
       end
+      remote_uploads = nil
+      if @configuration.upload_mode == "copy"
+        remote =
+          destination
+            .fetch("uploads", [])
+            .select { |row| row.fetch("id").to_i.positive? && Media.remote?(row["url"]) }
+        if remote.any?
+          hashes = remote.filter_map { |row| row["sha1"].presence }.to_set
+          remote_uploads = {
+            "destination" => remote.size,
+            "matched" =>
+              source
+                .fetch("uploads", [])
+                .count { |row| row.fetch("id").to_i.positive? && hashes.include?(row["sha1"]) },
+          }
+        end
+      end
       reuse = []
       if retained
         reuse =
@@ -646,6 +663,7 @@ module BulkImport::DiscourseMerge
               {}
             end
           ),
+          **(remote_uploads ? { "remote_destination_uploads" => remote_uploads } : {}),
           **(review_summary.present? ? { "review_summary" => review_summary } : {}),
           **(omissions.present? ? { "omitted_source_uploads" => omissions.values } : {}),
           "reuse" => reuse,
@@ -944,6 +962,10 @@ module BulkImport::DiscourseMerge
               end
             elsif @configuration.preserve_remote?
               "References and metadata are verified; file bytes are not verified. Remote media depends on the original services."
+            elsif (remote = plan.dig("upload_policy", "remote_destination_uploads"))
+              "Rehearsal only, not for launch. #{remote.fetch("destination")} destination originals stay at their remote URLs and were not checked. " \
+                "#{remote.fetch("matched")} incoming originals reuse one of them, matched by recorded hash and size. " \
+                "Other incoming originals are verified and copied locally. Nothing is written to hosted storage."
             else
               "Local original file bytes are verified."
             end

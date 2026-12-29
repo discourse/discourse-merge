@@ -104,6 +104,28 @@ RSpec.describe BulkImport::DiscourseMerge::Planner do
     end
   end
 
+  it "labels a copy with remote destination files as a rehearsal" do
+    planner = described_class.new(@configuration, @inventory)
+    expect(planner.build.fetch("upload_policy")).not_to have_key("remote_destination_uploads")
+    @inventory["source"]["uploads"] = [
+      { "id" => "1", "url" => "/uploads/default/a.png", "filesize" => "12", "sha1" => "abc" },
+      { "id" => "2", "url" => "/uploads/default/b.png", "filesize" => "12", "sha1" => "def" },
+    ]
+    @inventory["destination"]["uploads"] = [
+      { "id" => "3", "url" => "//hosted.example/a.png", "filesize" => "12", "sha1" => "abc" },
+    ]
+    planner = described_class.new(@configuration, @inventory)
+    plan = planner.build
+    expect(plan.dig("upload_policy", "remote_destination_uploads")).to eq(
+      "destination" => 1,
+      "matched" => 1,
+    )
+    planner.write(plan)
+    expect(@configuration.directory.join("preview.md").read).to include(
+      "Rehearsal only, not for launch. 1 destination originals stay at their remote URLs",
+    )
+  end
+
   it "binds remote metadata, account matches and omission counts to the reviewed plan" do
     @configuration
       .directory
