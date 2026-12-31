@@ -852,8 +852,6 @@ class Run:
             self.save()
             print(f"Rewritten links: {url}   Imported IDs: {namespace or 'incoming (default)'}")
         elif (self.project / "merge.yml").exists():
-            if self.data.get("settings_path") and self.data["mode"] == "preuploaded":
-                self.stage_settings(ids["destination"])
             print(f"Using the existing configuration in {self.project / 'merge.yml'}")
         require(input("Are these the intended source and destination? [y/N] ").lower() in ("yes", "y"),
                 "Stopped before mappings. Resume to confirm, or clean up and use corrected inputs.")
@@ -869,11 +867,27 @@ class Run:
                  'umask 077; cat > "$1.part"; mv "$1.part" "$1"; test -r "$1"', "sh", SETTINGS, stdin=stream)
         self.data["settings_path"] = str(Path(host_path).resolve())
 
+    @staticmethod
+    def remove_settings(cid):
+        call("docker", "exec", "-u", "discourse", cid, "rm", "-f", SETTINGS, SETTINGS + ".part")
+
+    def retained_settings(self):
+        # Runs made before settings were removed after use can hold copies in recovery storage.
+        found = []
+        for pattern in ("snapshot-*", "before-recovery-*"):
+            for name in (Path(SETTINGS).name, Path(SETTINGS).name + ".part"):
+                found.extend(p for p in self.path.glob(f"{pattern}/*/private/{name}")
+                             if p.is_file() and p.resolve() == p)
+        return sorted(found)
+
     def upload_decisions(self, cid, saved):
-        self.stage_settings(cid)
-        # The native resolver returns storage metadata only and never opens an S3 client.
-        result = output("docker", "exec", "-u", "discourse", "-w", "/var/www/discourse", cid,
-                        "bundle", "exec", "ruby", UPLOAD_TARGET, SETTINGS)
+        try:
+            self.stage_settings(cid)
+            # The native resolver returns storage metadata only and never opens an S3 client.
+            result = output("docker", "exec", "-u", "discourse", "-w", "/var/www/discourse", cid,
+                            "bundle", "exec", "ruby", UPLOAD_TARGET, SETTINGS)
+        finally:
+            self.remove_settings(cid)
         target = json.loads(result.splitlines()[-1])
         reads = target.get("read_prefixes", {})
         write = ("s3://" + target["bucket"] + "/" + target["prefix"]).rstrip("/")
@@ -990,6 +1004,8 @@ done
                 self.recover_baseline(snapshot, sources, cid)
             else:
                 require(not (self.project / "active-run.json").exists(), "Apply already started")
+                if self.data["mode"] == "preuploaded":
+                    self.remove_settings(cid)
                 self.copy_baseline(snapshot, sources, cid, digest)
         print(f"Reviewed snapshot: {snapshot}", flush=True)
 
@@ -1201,12 +1217,20 @@ done
 
     def prepare_uploads(self):
         require(self.data["mode"] == "preuploaded", "Hosted upload preparation requires preuploaded mode")
+        # Storage keys stay in the container only while they are needed.
+        cid = self.destination_cli()[-1]
+        recorded = self.data.get("settings_path")
         try:
+            if recorded:
+                self.stage_settings(cid)
             self.merge_cli("prepare-uploads", "--settings", SETTINGS)
         except subprocess.CalledProcessError:
             if (self.project / "media-review.json").is_file() and (self.project / "media-review.xlsx").is_file():
                 self.show_media_review()
             raise
+        finally:
+            if recorded:
+                self.remove_settings(cid)
 
     def plan(self):
         if self.repeatable():
@@ -1365,8 +1389,16 @@ done
         print(f"Private state and logs: {self.path}")
 
     def cleanup(self, yes):
+        settings = self.retained_settings()
+        for path in settings:
+            print(f"Remove copied storage settings {path}")
         if self.data.get("cleaned"):
             print(f"Already cleaned {self.name}")
+            if yes:
+                for path in settings:
+                    path.unlink()
+            elif settings:
+                self.show_command("Confirm removal of the copied storage settings", "cleanup", ["--yes"])
             self.show_retained()
             return
         self.verify_runtime()
@@ -1414,6 +1446,8 @@ done
         safe_tree(self.runtime, containers())
         if self.runtime.exists():
             shutil.rmtree(self.runtime)
+        for path in settings:
+            path.unlink()
         self.data["cleaned"] = True
         self.save()
         print(f"Cleaned {self.name}")

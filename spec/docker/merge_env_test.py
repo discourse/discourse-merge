@@ -192,6 +192,7 @@ class HostEnvironmentTest(unittest.TestCase):
             self.commands.clear()
             run.advance(None, False, True)
         self.assertEqual([command[5] for command in self.commands], ["prepare-uploads", "plan"])
+        self.assertFalse(any("rm" in command for command in self.commands))
         self.assertEqual(self.commands[0][-2:], ("--settings", env.SETTINGS))
 
     def test_continue_binds_snapshot_and_apply_to_reviewed_hash_and_access_approval(self):
@@ -566,6 +567,64 @@ class HostEnvironmentTest(unittest.TestCase):
         self.assertEqual(configs[0]["namespace"], "incoming_site")
         self.assertTrue(configs[0]["preserve_destination_uploads"])
         self.assertNotIn("private settings fixture", (run.path / "state.json").read_text())
+
+    def test_storage_keys_leave_the_container_after_each_use(self):
+        run = self.ready_run()
+        private = self.tmp / "settings.yml"
+        private.write_bytes(b"private settings fixture")
+        run.data["settings_path"] = str(private)
+        remove = ("docker", "exec", "-u", "discourse", "dst", "rm", "-f", env.SETTINGS, env.SETTINGS + ".part")
+        for failure in (None, "prepare-uploads", "sh"):
+            events = []
+            def record(*args, **kwargs):
+                events.append(args)
+                if failure in args:
+                    raise subprocess.CalledProcessError(1, "fixture")
+            with patch.object(run, "destination_cli", return_value=["docker", "exec", "dst"]), patch.object(
+                    env, "call", side_effect=record):
+                if failure:
+                    self.assertRaises(subprocess.CalledProcessError, run.prepare_uploads)
+                else:
+                    run.prepare_uploads()
+            self.assertEqual(events[-1], remove)
+            self.assertEqual(sum("prepare-uploads" in event for event in events), 0 if failure == "sh" else 1)
+        with patch.object(env, "call") as calls, patch.object(env, "output", side_effect=InterruptedError):
+            self.assertRaises(InterruptedError, run.upload_decisions, "dst", {})
+        self.assertEqual(calls.call_args.args, remove)
+
+    def test_snapshot_and_cleanup_do_not_retain_storage_keys(self):
+        run = self.ready_run()
+        self.runtime(run, "destination")
+        (run.project / "plan.json").write_text("{}")
+        (run.project / "workflow.lock").touch()
+        events = []
+        with patch.object(env, "call", side_effect=lambda *args, **kw: events.append(args)), patch.object(
+                run, "copy_baseline", side_effect=lambda *args: events.append("copy")):
+            run.baseline(env.file_hash(run.project / "plan.json"))
+        self.assertIn("rm", events[-2])
+        self.assertEqual(events[-1], "copy")
+
+        name = Path(env.SETTINGS).name
+        old = [run.path / "snapshot-old/destination/private" / name,
+               run.path / "before-recovery-x/new-destination/private" / name]
+        for path in old:
+            path.parent.mkdir(parents=True)
+            path.write_text("key")
+        outside = self.tmp / name
+        outside.write_text("keep")
+        link = run.path / "snapshot-link/destination/private"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.tmp)
+        run.cleanup(False)
+        self.assertTrue(all(path.exists() for path in old))
+        run.cleanup(True)
+        self.assertFalse(any(path.exists() for path in old))
+        old[0].write_text("key")
+        run.cleanup(False)
+        self.assertTrue(old[0].exists())
+        run.cleanup(True)
+        self.assertFalse(old[0].exists())
+        self.assertEqual(outside.read_text(), "keep")
 
     def test_blocked_redirect_plan_resumes_at_review_and_refuses_snapshot(self):
         run = self.start()

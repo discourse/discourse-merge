@@ -48,7 +48,7 @@ MERGE_PLUGIN="https://github.com/discourse/discourse-merge.git@$MERGE_COMMIT"
 
 Save the printed run ID. Setup restores and migrates both forums on the selected build. Discourse’s native restore checks backup compatibility; it does not select a newer build or discover missing third-party plugins for you. Setup shows the backup schema hints when present, site titles and topic counts, and asks for the destination URL for rewritten links and the namespace for imported IDs. The local review container keeps its loopback address.
 
-For preuploads, give setup the **host** path to your private uploader YAML using `--settings` or enter it at the prompt. Supply uploader YAML with `site_settings` and, if needed, `preupload_read_prefixes`. Confirm the storage values independently with hosting. Setup stages a private copy, resolves the bucket, folder and optional multisite tenant, and displays the read and write locations, region, CDN and access policy. The host invokes the following as `discourse` from `/var/www/discourse` in the destination container:
+For preuploads, give setup the **host** path to your private uploader YAML using `--settings` or enter it at the prompt. Supply uploader YAML with `site_settings` and, if needed, `preupload_read_prefixes`. Confirm the storage values independently with hosting. Setup copies the file into the container, resolves the bucket, folder and optional multisite tenant, and displays the read and write locations, region, CDN and access policy. The host invokes the following as `discourse` from `/var/www/discourse` in the destination container:
 
 ```bash
 bundle exec ruby plugins/discourse-merge/docker/upload-target.rb /shared/private/hosted-review-uploads.yml
@@ -110,7 +110,7 @@ For a custom environment run `merge_cli import-workbook < /private/returned.xlsx
 
 ## 3. Prepare hosted uploads
 
-For **preuploaded** mode, run the printed `continue --prepare-hosted-uploads` command after reviewing the S3 target. It uses the private settings staged during setup and generates a preview only after successful preparation. The individual `prepare-uploads` command is available if you want to stage objects separately. For **copy** or **preserve_remote**, use `continue` without the flag.
+For **preuploaded** mode, run the printed `continue --prepare-hosted-uploads` command after reviewing the S3 target. It reads the private settings file you gave setup and generates a preview only after successful preparation. The individual `prepare-uploads` command is available if you want to stage objects separately. For **copy** or **preserve_remote**, use `continue` without the flag.
 
 Preparation compares the storage settings with the reviewed target before hosted writes. It checks existing objects and access policy, transfers verified originals, and prepares missing thumbnails where possible. An absent optimized image is a separate finding from a missing original. Verified transfers have receipts that preparation checks on a retry.
 
@@ -138,6 +138,14 @@ Set `preupload_locations.write`, side-specific `preupload_locations.read_prefixe
 Run `merge_cli prepare-uploads --settings /private/uploads_importer.yml`. For returned media decisions use `merge_cli import-media-review < /private/returned-media.xlsx`, then repeat preparation. Run the individual diagnostic commands above through `merge_cli`.
 
 </details>
+
+### Where storage keys are kept
+
+The file you pass with `--settings` stays where it is on the host. The run records its path, not its contents. Setup and each upload preparation copy it into the container, then remove that copy, even if the step fails. **Keep the host file in place until preparation succeeds**, then delete it if you no longer need it.
+
+If a step is killed before it can remove the copy, the tool removes it before taking the recovery snapshot. This also applies to a file you placed in the container yourself, so stage it again if you later rerun preparation.
+
+Older versions copied the file into recovery snapshots, where it survived cleanup. **Update the tool, then run `cleanup` again on those runs**, including runs already marked as cleaned. The preview lists any copies it found; confirm with `--yes` to remove them. If a snapshot was backed up or shared, revoke its keys as well.
 
 ## 4. Review the plan and take a recovery snapshot
 
@@ -217,4 +225,4 @@ Repeat-run reset is not supported for `preuploaded` mode: local reset does not r
 
 ## 8. Retire a Docker run
 
-After securing the handoff, run the **cleanup** command printed by export. To retire an unfinished rehearsal, use `docker/merge-env cleanup RUN_ID` from the checkout. Check the resources and paths in the preview, then copy the confirmation command. Successful cleanup prints **Cleaned**, the run ID and the retained paths. Keep exports and recovery snapshots outside `runtime/`. The workbook, project, reports and run logs survive cleanup.
+After securing the handoff, run the **cleanup** command printed by export. To retire an unfinished rehearsal, use `docker/merge-env cleanup RUN_ID` from the checkout. Check the resources and paths in the preview, then copy the confirmation command. Successful cleanup prints **Cleaned**, the run ID and the retained paths. Keep exports and recovery snapshots outside `runtime/`. The workbook, project, reports and run logs survive cleanup. Storage settings found in [older recovery snapshots](#where-storage-keys-are-kept) do not.
